@@ -242,7 +242,8 @@ export default function Offers() {
   };
 
   const apply = async (o) => {
-    if (!user) return navigate(`/login?next=${encodeURIComponent(location.pathname + location.search)}`);
+    // No token (e.g. logged out in another tab) means the application could not reach the team: log in first.
+    if (!user || (!getToken() && !user.demo)) return navigate(`/login?next=${encodeURIComponent(location.pathname + location.search)}`);
     // Already applied for this exact offer: show that application instead of creating a duplicate.
     const prev = activity.applications.find((a) => a.key === savedKey(o) && a.amount === o.loanAmount && a.tenure === tenure);
     if (prev) return setApplied({ ...o, ref: prev.ref });

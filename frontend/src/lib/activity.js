@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { lenderById } from "./loans";
 
 // Per-user activity log kept in this browser (front-end only).
 // Guest activity is merged into the account on login. Replace with API calls when the backend is ready.
@@ -71,8 +72,19 @@ export function toggleSaved(offer) {
 export function addApplication(app) {
   commit({ ...state, applications: [{ ...app, ts: now() }, ...state.applications] });
 }
+/** Replaces the list with the server's: it has applications from other devices and the stage CRM staff set. */
+export function setApplications(list) {
+  const applications = list.map((a) => ({
+    key: `${a.type}:${a.id}`, lenderId: a.id, name: a.name, logo: lenderById(a.id)?.logo, type: a.type,
+    rate: a.rate, emi: a.emi, amount: a.loanAmount, tenure: (a.tenureMonths ?? 0) / 12,
+    ref: a.ref, status: a.status, stage: a.stage, emp: a.emp, pincode: a.pincode, ts: a.ts,
+  }));
+  commit({ ...state, applications });
+}
 export const logCompare = (names, type) => commit({ ...state, compares: [{ names, type, ts: now() }, ...state.compares].slice(0, 20) });
 export const logCredit = (r) => commit({ ...state, credit: [{ ...r, ts: now() }, ...state.credit] });
 export const logCallback = (r) => commit({ ...state, callbacks: [{ ...r, ts: now() }, ...state.callbacks] });
 export const updateProfile = (p) => commit({ ...state, profile: { ...state.profile, ...p } });
 export const clearActivity = () => commit({ ...EMPTY, profile: state.profile });
+/** On logout: personal details (PAN, address…) leave this browser; the server copy is loaded again at login. */
+export const forgetProfile = () => commit({ ...state, profile: {} });

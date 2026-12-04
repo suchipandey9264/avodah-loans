@@ -1,15 +1,20 @@
 import { createContext, useContext, useEffect, useState } from "react";
-import { setActivityUser, updateProfile } from "./activity";
+import { forgetProfile, setActivityUser, setApplications, updateProfile } from "./activity";
 import { api, getToken } from "./api";
 
 // Session kept in this browser. The token (when the backend issued one) lives in lib/api.js.
-// user = { id, name, phone, email, since } — `id` is the phone or email they signed in with.
+// user = { id, name, phone, email, since, demo? } — `id` is the phone or email they signed in with;
+// `demo` marks the dev-only "server offline" login, the one kind of session without a token.
 const AuthCtx = createContext(null);
 const KEY = "avodah.session";
 
 const read = () => {
   try {
     const u = JSON.parse(localStorage.getItem(KEY));
+    if (u && !u.demo && !getToken()) { // no token = the server never knew this session: not logged in
+      localStorage.removeItem(KEY);
+      return null;
+    }
     return u ? { ...u, id: u.id ?? u.phone ?? u.email } : null; // older sessions only stored { phone }
   } catch {
     return null;
@@ -19,20 +24,28 @@ const read = () => {
 const initial = read();
 setActivityUser(initial?.id ?? null);
 
+/** The server is the source of truth for the profile and applications (CRM staff update them too). */
+function loadAccount(profile) {
+  if (profile && Object.keys(profile).length) updateProfile(profile);
+  api.applications().then(setApplications, () => {}); // offline: keep this browser's copy
+}
+
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(initial);
 
   /** Starts a session from the backend's user object (or a local demo one). */
-  const login = ({ id, name = "", phone = null, email = null, since }) => {
-    const u = { id, name, phone, email, since: since ?? user?.since ?? Date.now() };
+  const login = ({ id, name = "", phone = null, email = null, since, profile, demo }) => {
+    const u = { id, name, phone, email, since: since ?? user?.since ?? Date.now(), ...(demo && { demo: true }) };
     setUser(u);
     setActivityUser(id);
+    if (getToken()) loadAccount(profile);
     const contact = { ...(name && { name }), ...(phone && { phone }), ...(email && { email }) };
     if (Object.keys(contact).length) updateProfile(contact);
     try { localStorage.setItem(KEY, JSON.stringify(u)); } catch { /* storage unavailable */ }
   };
 
   const clear = () => {
+    forgetProfile();
     setUser(null);
     setActivityUser(null);
     try { localStorage.removeItem(KEY); } catch { /* storage unavailable */ }
@@ -44,7 +57,7 @@ export function AuthProvider({ children }) {
 
   useEffect(() => {
     if (!initial || !getToken()) return;
-    api.me().catch((err) => { if (err.status === 401) api.logout().catch(() => {}).finally(clear); });
+    api.me().then(({ user: u }) => loadAccount(u.profile), (err) => { if (err.status === 401) api.logout().catch(() => {}).finally(clear); });
   }, []);
 
   return <AuthCtx.Provider value={{ user, login, logout }}>{children}</AuthCtx.Provider>;

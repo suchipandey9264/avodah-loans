@@ -44,7 +44,8 @@ function LoansMenu({ onNavigate }) {
       <button
         aria-expanded={open}
         aria-controls="loans-menu"
-        onClick={() => setOpen((o) => !o)}
+        // A mouse already opened it on hover, so its click must not close it again; touch and keyboard toggle.
+        onClick={(e) => setOpen((o) => (e.nativeEvent.pointerType === "mouse" ? true : !o))}
         onPointerEnter={(e) => e.pointerType === "mouse" && setOpen(true)}
         className={`inline-flex min-h-11 items-center gap-1 rounded-lg px-3 text-[15px] font-medium transition-colors hover:text-brand-700 ${pathname.startsWith("/search") ? "text-brand-700" : "text-ink"}`}
       >
@@ -89,9 +90,10 @@ export default function Navbar() {
   const [open, setOpen] = useState(false);
   const { user } = useAuth();
   const { applications } = useActivity();
-  const { pathname, key } = useLocation();
+  const { pathname, search, key } = useLocation();
   const appsPath = "/dashboard?tab=applications";
   const appsHref = user ? appsPath : `/login?next=${encodeURIComponent(appsPath)}`;
+  const loginHref = pathname === "/login" ? "/login" : `/login?next=${encodeURIComponent(pathname + search)}`; // keeps e.g. the offers search
 
   useEffect(() => setOpen(false), [key]);
 
@@ -132,7 +134,7 @@ export default function Navbar() {
               </Link>
             </div>
           ) : (
-            <Link to={`/login?next=${encodeURIComponent(pathname)}`} className="hidden min-h-11 items-center gap-2 rounded-xl border border-line bg-white px-4 text-sm font-semibold text-ink transition-colors hover:border-brand-300 sm:inline-flex">
+            <Link to={loginHref} className="hidden min-h-11 items-center gap-2 rounded-xl border border-line bg-white px-4 text-sm font-semibold text-ink transition-colors hover:border-brand-300 sm:inline-flex">
               <Icon name="LogIn" size={16} /> Login
             </Link>
           )}
@@ -181,7 +183,7 @@ export default function Navbar() {
                 <Icon name="LayoutDashboard" size={16} /> Dashboard
               </Link>
             ) : (
-              <Link to="/login" className="btn-ghost border-line">
+              <Link to={loginHref} className="btn-ghost border-line">
                 <Icon name="LogIn" size={16} /> Login
               </Link>
             )}

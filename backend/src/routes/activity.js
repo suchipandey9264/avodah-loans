@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { and, count, desc, eq, sql } from "drizzle-orm";
+import { and, count, desc, eq, getTableColumns, sql } from "drizzle-orm";
 import { Router } from "express";
 import { ACTIVITY_LISTS, activities, applications, leads, users } from "../db/schema.js";
 import { requireCaptcha } from "../lib/captcha.js";
@@ -19,11 +19,14 @@ const toApp = (a) => ({
   ...a.details,
   ref: a.ref, id: a.lenderId, name: a.lenderName, type: a.type, loanAmount: a.loanAmount,
   tenureMonths: a.tenureMonths, rate: a.rate, emi: a.emi, emp: a.emp, pincode: a.pincode,
-  status: a.status, ts: new Date(a.createdAt).getTime(),
+  status: a.status, stage: a.stage ?? null, ts: new Date(a.createdAt).getTime(),
 });
 
+// `stage` (new → login → documents → … set by CRM staff) comes from the CRM's migrations, not this schema:
+// read it through to_jsonb so a database without that column gives null instead of an error.
 const userApplications = (userId) =>
-  db.select().from(applications).where(eq(applications.userId, userId)).orderBy(desc(applications.createdAt));
+  db.select({ ...getTableColumns(applications), stage: sql`to_jsonb(${applications}) ->> 'stage'` })
+    .from(applications).where(eq(applications.userId, userId)).orderBy(desc(applications.createdAt));
 
 async function dashboard(userId) {
   const [[act], apps, [user]] = await Promise.all([

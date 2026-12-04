@@ -247,14 +247,19 @@ function Fieldset({ icon, title, sub, children }) {
   );
 }
 
+// The CRM stage (or, for older rows, the customer-facing status) → index of the STAGES step in progress; 5 = all done.
+const STAGE_STEP = { new: 1, login: 1, documents: 2, credit_review: 3, sanctioned: 4, disbursed: 5 };
+const STATUS_STEP = { submitted: 1, in_review: 2, approved: 4, disbursed: 5 };
+
 function ApplicationCard({ a }) {
   const t = loanById(a.type);
-  const stage = 1; // submitted is complete; advisor call is next
+  const rejected = (a.stage ?? a.status) === "rejected";
+  const stage = STAGE_STEP[a.stage] ?? STATUS_STEP[a.status] ?? 1;
   return (
     <li className="dash-anim rounded-2xl border border-line bg-white p-4 sm:p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <Link to={`/lenders/${a.lenderId}`} className="flex items-center gap-3">
-          <span className="grid h-12 w-16 shrink-0 place-items-center rounded-xl bg-white p-1 ring-1 ring-line"><img src={`/bank-logos/${a.logo}.png`} alt="" className="max-h-full max-w-full object-contain" /></span>
+          <span className="grid h-12 w-16 shrink-0 place-items-center rounded-xl bg-white p-1 ring-1 ring-line">{a.logo ? <img src={`/bank-logos/${a.logo}.png`} alt="" className="max-h-full max-w-full object-contain" /> : <Icon name="Landmark" size={20} className="text-muted" />}</span>
           <span className="leading-tight">
             <span className="block font-bold hover:text-brand-700">{a.name}</span>
             <span className="text-sm text-muted">{t.label} · applied {ago(a.ts)}</span>
@@ -264,13 +269,14 @@ function ApplicationCard({ a }) {
       </div>
       <dl className="mt-4 grid grid-cols-3 gap-3 text-sm">
         <div><dt className="text-xs text-muted">Amount</dt><dd className="font-semibold tabular-nums">{formatShort(a.amount)}</dd></div>
-        <div><dt className="text-xs text-muted">Rate from</dt><dd className="font-semibold tabular-nums">{a.rate.toFixed(2)}%</dd></div>
-        <div><dt className="text-xs text-muted">EMI · {a.tenure} yrs</dt><dd className="font-semibold tabular-nums">{formatINR(a.emi)}</dd></div>
+        {/* Files created by CRM staff can have no rate or EMI yet */}
+        <div><dt className="text-xs text-muted">Rate from</dt><dd className="font-semibold tabular-nums">{a.rate != null ? `${a.rate.toFixed(2)}%` : "—"}</dd></div>
+        <div><dt className="text-xs text-muted">EMI · {a.tenure} yrs</dt><dd className="font-semibold tabular-nums">{a.emi ? formatINR(a.emi) : "—"}</dd></div>
       </dl>
       <ol className="mt-4 grid grid-cols-5 gap-1" aria-label="Application progress">
         {STAGES.map((s, i) => {
           const done = i < stage;
-          const current = i === stage;
+          const current = !rejected && i === stage; // a rejected file has no step in progress
           return (
             <li key={s} className="text-center" aria-current={current ? "step" : undefined}>
               <span className={`block h-1.5 rounded-full ${done ? "bg-success" : current ? "bg-brand-500" : "bg-line"}`} />
@@ -281,7 +287,22 @@ function ApplicationCard({ a }) {
           );
         })}
       </ol>
-      <p className="mt-4 flex items-center gap-2 rounded-xl bg-brand-50 px-3 py-2 text-sm text-brand-800 ring-1 ring-brand-100"><Icon name="PhoneCall" size={16} className="shrink-0" /> <span>Next: a loan advisor will call you. <Link to={`/dashboard?tab=documents&loan=${a.type}`} className="font-semibold underline">Upload your documents</Link> to speed it up.</span></p>
+      {rejected ? (
+        <p className="mt-4 flex items-center gap-2 rounded-xl bg-red-50 px-3 py-2 text-sm text-red-800 ring-1 ring-red-200"><Icon name="TriangleAlert" size={16} className="shrink-0" /> <span>{a.name} couldn’t approve this application. <Link to={`/search?type=${a.type}`} className="font-semibold underline">Compare other offers</Link> or talk to your advisor.</span></p>
+      ) : stage === 5 ? (
+        <p className="mt-4 flex items-center gap-2 rounded-xl bg-green-50 px-3 py-2 text-sm text-success ring-1 ring-green-200"><Icon name="CircleCheck" size={16} className="shrink-0" /> <span>Loan disbursed.</span></p>
+      ) : (
+        <p className="mt-4 flex items-center gap-2 rounded-xl bg-brand-50 px-3 py-2 text-sm text-brand-800 ring-1 ring-brand-100">
+          <Icon name={stage === 1 ? "PhoneCall" : "Clock"} size={16} className="shrink-0" />
+          {stage === 1 ? (
+            <span>Next: a loan advisor will call you. <Link to={`/dashboard?tab=documents&loan=${a.type}`} className="font-semibold underline">Upload your documents</Link> to speed it up.</span>
+          ) : stage === 2 ? (
+            <span>Next: documents. <Link to={`/dashboard?tab=documents&loan=${a.type}`} className="font-semibold underline">Upload your documents</Link> so {a.name} can review them.</span>
+          ) : (
+            <span>Next: {STAGES[stage].toLowerCase()}. Your advisor will keep you posted.</span>
+          )}
+        </p>
+      )}
     </li>
   );
 }
@@ -1067,8 +1088,10 @@ export default function Dashboard() {
                     ev.preventDefault();
                     const f = Object.fromEntries([...new FormData(ev.currentTarget)].map(([k, v]) => [k, String(v).trim()]));
                     if (f.pan) f.pan = f.pan.toUpperCase();
-                    updateProfile(f);
-                    syncProfile(f, flash);
+                    // Only what was edited: an untouched blank field must not wipe details saved on another device or by the CRM.
+                    const changed = Object.fromEntries(Object.entries(f).filter(([k, v]) => v !== String((k === "name" ? fullName : p[k]) ?? "")));
+                    updateProfile(changed);
+                    if (Object.keys(changed).length) syncProfile(changed, flash);
                     flash("Personal details saved");
                   }}
                   className="grid gap-4"

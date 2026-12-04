@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef } from "react";
-import { Outlet, Route, Routes, useLocation } from "react-router-dom";
+import { Link, Outlet, Route, Routes, useLocation } from "react-router-dom";
 import { gsap, ScrollTrigger, useGSAP, MOTION_OK, startSmoothScroll, scrollToTop } from "./lib/motion";
 import Navbar from "./components/Navbar";
 import Footer from "./components/Footer";
@@ -35,7 +35,32 @@ function Reveals({ children }) {
     },
     { scope }
   );
+  // When content changes height (help search, filters, accordions) the sections below move: re-measure,
+  // or a reveal positioned for the old layout may never fire and its section stays invisible.
+  useEffect(() => {
+    let timer;
+    const ro = new ResizeObserver(() => {
+      clearTimeout(timer);
+      timer = setTimeout(() => ScrollTrigger.refresh(), 150);
+    });
+    ro.observe(scope.current);
+    return () => { clearTimeout(timer); ro.disconnect(); };
+  }, []);
   return <div ref={scope}>{children}</div>;
+}
+
+function NotFound() {
+  return (
+    <section className="container-x grid min-h-[60dvh] place-content-center py-16 text-center">
+      <p className="eyebrow mx-auto">404</p>
+      <h1 className="mt-4 text-4xl font-extrabold">Page not found</h1>
+      <p className="mt-3 text-muted">The link may be old or mistyped.</p>
+      <div className="mt-6 flex justify-center gap-3">
+        <Link to="/" className="btn-ghost border-line">Go home</Link>
+        <Link to="/search" className="btn-primary">Search loans</Link>
+      </div>
+    </section>
+  );
 }
 
 function Layout() {
@@ -50,7 +75,8 @@ function Layout() {
   return (
     <>
       <Navbar />
-      <main id="main">
+      {/* overflow-x-clip: sections that slide in from the side must not make phones scroll sideways (clip, unlike hidden, keeps sticky bars working) */}
+      <main id="main" className="overflow-x-clip">
         <Suspense fallback={<div className="min-h-dvh" />}>
           <Reveals key={pathname}>
             <Outlet />
@@ -82,7 +108,7 @@ export default function App() {
         <Route path="dashboard" element={<Dashboard />} />
         <Route path="lenders" element={<Lenders />} />
         <Route path="lenders/:id" element={<LenderDetail />} />
-        <Route path="*" element={<Home />} />
+        <Route path="*" element={<NotFound />} />
       </Route>
     </Routes>
   );

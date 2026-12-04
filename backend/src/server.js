@@ -25,7 +25,7 @@ app.get("/", (_req, res) => res.redirect(origins[0]));
 
 app.get("/api/health", async (_req, res) => {
   const db = await pool.query("select 1").then(() => true, () => false);
-  res.json({ ok: true, db });
+  res.status(db ? 200 : 503).json({ ok: db, db }); // 503 so uptime monitors notice a database outage
 });
 app.use("/api", loans);
 app.use("/api/auth", auth);

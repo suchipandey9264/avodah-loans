@@ -171,7 +171,7 @@ export default function Login() {
     try {
       const u = mode === "api"
         ? await api.verifyOtp(contact, otp, name.trim())
-        : { id: contact.phone ?? contact.email, name: name.trim(), ...contact };
+        : { id: contact.phone ?? contact.email, name: name.trim(), ...contact, demo: true };
       login(u);
       if (method === "phone") updateProfile({ whatsapp });
       navigate(next, { replace: true });
