@@ -9,12 +9,8 @@ import { CAPTCHA, NEEDS_CRM, captchaOn, makeCheck, ok, startStack, wait, within 
 const TODO = {
   "API-C12": "FSA-10",
   "API-G02": "FSA-15",
-  "API-AP06": "F4",
   "API-D08": "FSA-14",
-  "API-L07": "I5",
-  "API-L09": "FSA-12",
-  "API-X01": "FSA-04",
-  "API-X03": "FSA-13"
+  "API-L07": "I5"
 };
 const OFFLINE = "captcha check needs Cloudflare's test service (TEST_CAPTCHA=off)";
 const SKIP_IF_OFFLINE = captchaOn ? {} : Object.fromEntries(["API-A05","API-L04"].map((id) => [id, OFFLINE]));

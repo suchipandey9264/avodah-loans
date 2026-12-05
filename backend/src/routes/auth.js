@@ -81,11 +81,12 @@ r.post("/verify", verifyLimiter, async (req, res) => {
   }
   await db.delete(otps).where(eq(otps.identifier, value));
 
-  // Find-or-create the user by phone/email; update the name when one was given.
+  // Find-or-create the user by phone/email. The typed name is used only when the account has none: CRM staff own the
+  // name after that, and a login must not undo their corrections (B-4, INT-02).
   const [user] = await db
     .insert(users)
     .values({ [field]: value, ...(name && { name }) })
-    .onConflictDoUpdate({ target: users[field], set: name ? { name } : { [field]: value } })
+    .onConflictDoUpdate({ target: users[field], set: name ? { name: sql`coalesce(nullif(${users.name}, ''), ${name})` } : { [field]: value } })
     .returning();
 
   const token = randomBytes(32).toString("hex");

@@ -11,17 +11,25 @@ const setToken = (t) => {
   try { t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY); } catch { /* storage unavailable */ }
 };
 
-// 502/503/504 or a refused connection mean the request never reached the API (e.g. it is restarting),
-// so it is safe to retry — even a POST. Waits ~0.5s, 1s, 2s, 3s between attempts.
+// Lookups (GET) are retried on 502/503/504 or a network error. Saves are retried only on 503 (and never when they
+// carry a captcha token): our API answers 503 when the database is unreachable and nothing was saved. A browser can't tell whether a failed or 504'd save
+// reached the server, so those aren't retried — that would risk a duplicate (FSA-01). Waits ~0.5s, 1s, 2s, 3s.
 const UNREACHABLE = new Set([502, 503, 504]);
 const RETRY_DELAYS = [500, 1000, 2000, 3000];
 const UNAVAILABLE_MSG = "Our server is temporarily unavailable. Please try again in a moment.";
+const TIMEOUT_MSG = "The server is taking too long to answer. Please check your connection and try again.";
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function request(path, { method = "GET", body, query, blob = false } = {}) {
   const qs = query ? "?" + new URLSearchParams(query) : "";
   const token = getToken();
   const file = body instanceof Blob; // uploads send the file itself, not JSON
+  const lookup = method === "GET";
+  // A captcha token works only once: a retried save would fail the security check (and use up the hourly allowance)
+  // instead of showing "temporarily unavailable", so captcha-protected saves are never retried (M2).
+  const retrySave = !lookup && !body?.captchaToken;
+  // Each attempt gets 15 s, and nothing is retried after that (FSA-02); file uploads and downloads get 120 s.
+  const timeout = file || blob ? 120_000 : 15_000;
   const init = {
     method,
     headers: {
@@ -34,10 +42,12 @@ async function request(path, { method = "GET", body, query, blob = false } = {})
   let res;
   for (let attempt = 0; ; attempt++) {
     try {
-      res = await fetch(BASE + path + qs, init);
-      if (!UNREACHABLE.has(res.status) || attempt >= RETRY_DELAYS.length) break;
-    } catch {
-      if (attempt >= RETRY_DELAYS.length) throw Object.assign(new Error(UNAVAILABLE_MSG), { status: 0 });
+      res = await fetch(BASE + path + qs, { ...init, signal: AbortSignal.timeout(timeout) });
+      const retry = lookup ? UNREACHABLE.has(res.status) : retrySave && res.status === 503;
+      if (!retry || attempt >= RETRY_DELAYS.length) break;
+    } catch (err) {
+      if (err.name === "TimeoutError") throw Object.assign(new Error(TIMEOUT_MSG), { status: 0 });
+      if (!lookup || attempt >= RETRY_DELAYS.length) throw Object.assign(new Error(UNAVAILABLE_MSG), { status: 0 });
     }
     await wait(RETRY_DELAYS[attempt]);
   }

@@ -1,7 +1,7 @@
 import cors from "cors";
 import express from "express";
 import { connectDB, pool } from "./lib/db.js";
-import { HttpError, session } from "./lib/http.js";
+import { HttpError, UNAVAILABLE, isDbUnavailable, session } from "./lib/http.js";
 import { captchaEnabled, captchaHostsLocalOnly, captchaTestKey } from "./lib/captcha.js";
 import { apiLimiter } from "./lib/limits.js";
 import activity from "./routes/activity.js";
@@ -56,6 +56,7 @@ app.use((err, req, res, _next) => {
   if (pgCode === "23503" || pgCode === "23514" || pgCode === "22P02") { status = 400; message = "Invalid request"; } // foreign key, check, bad uuid
   if (err.type === "entity.parse.failed") { status = 400; message = "Invalid JSON"; }
   if (err.type === "entity.too.large") { status = 413; message = req.path.includes("/documents") ? "Files must be 5 MB or smaller" : "Request is too large"; }
+  if (isDbUnavailable(err)) { status = 503; message = UNAVAILABLE; } // the database can't be reached: nothing was saved
   if (status >= 500) console.error(err);
   res.status(status).json({ error: status >= 500 && status !== 503 ? "Something went wrong" : message, ...(err.fields && { fields: err.fields }) });
 });

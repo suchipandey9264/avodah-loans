@@ -10,18 +10,12 @@ import { NEEDS_BROWSER, launchBrowser, startSite } from "./site.js";
 const TODO = {
   "INT-A01": "I1",
   "INT-B02": "INT-05",
-  "INT-B07": "INT-01",
-  "INT-B08": "INT-02",
-  "INT-B09b": "INT-06",
-  "INT-B10": "INT-03",
   "INT-E01": "I2",
   "INT-B17": "I5",
   "INT-C01": "I1",
   "INT-C02": "I1",
   "INT-C04": "I1",
-  "INT-F01": "I4",
-  "INT-G01": "FSA-01 + F4",
-  "INT-G02": "FSA-01"
+  "INT-F01": "I4"
 };
 const OFFLINE = "captcha check needs Cloudflare's test service (TEST_CAPTCHA=off)";
 const SKIP_IF_OFFLINE = captchaOn ? {} : Object.fromEntries([].map((id) => [id, OFFLINE]));
@@ -202,7 +196,7 @@ let appRef, appId, custId;
   await t("INT-B07", "CRM → Website", "Staff correct the customer's city and name in the CRM", "Website dashboard shows the corrected city and name after reload", async () => {
     const r = await crm("PATCH", `/customers/${custId}`, { city: "Nashik", name: "Asha R Rao" }); ok(r.status < 300, `${r.status} ${r.text}`);
     await p.goto(SITE + "/dashboard?tab=profile"); await wait(1500);
-    const city = await p.inputValue("input[name=city]"); const name = await p.inputValue("input[name=name]"); const hi = await p.getByRole("heading", { level: 1 }).textContent();
+    const city = await p.inputValue("input[name=city]"); const name = await p.getByLabel("Full name").inputValue(); const hi = await p.getByRole("heading", { level: 1 }).textContent();
     ok(city === "Nashik" && name === "Asha R Rao" && hi.includes("Asha"), `website shows city "${city}", name "${name}"`);
   });
   await t("INT-B08", "Website ↔ CRM", "Customer logs in again and types a shorter name ('Asha')", "Staff-corrected name 'Asha R Rao' is kept", async () => {
@@ -371,14 +365,17 @@ await ctl("/api/restart");
 await t("INT-G01", "Failure handling", "Apply: server saves, gateway answers 504", "One application in the CRM", async () => {
   const p = await newPage(); await siteLogin(p, "9876500410", "Retry Apply", OFFERS); await p.getByRole("heading", { level: 1, name: /Offers/ }).waitFor({ timeout: 20000 });
   let n = 0; await p.route("**/api/applications", async (r) => { if (r.request().method() !== "POST") return r.continue(); n++; if (n === 1) { await r.fetch(); return r.fulfill({ status: 504, body: "" }); } return r.continue(); });
-  await p.locator("li.offer-card").first().getByRole("button", { name: "Apply Now" }).click(); await p.getByRole("heading", { name: "Application started!" }).waitFor({ timeout: 20000 }); await p.context().close();
+  // Not Bank of India: INT-C02 deactivated it in the CRM, but the website still lists it from its own copy (open issue I1).
+  const applyBtn = p.locator("li.offer-card").filter({ hasNotText: "Bank of India" }).first().getByRole("button", { name: "Apply Now" });
+  await applyBtn.click(); await p.getByText(/temporarily unavailable/).waitFor({ timeout: 20000 }); // not retried automatically
+  await applyBtn.click(); await p.getByRole("heading", { name: "Application started!" }).waitFor({ timeout: 20000 }); await p.context().close(); // the customer tries again
   const list = (await crm("GET", "/applications?q=Retry Apply")).json.applications; ok(list.length === 1, `CRM shows ${list.length} applications for one click (FSA-01 + F4)`);
 });
 await t("INT-G02", "Failure handling", "Callback: server saves, then the connection drops before the answer", "One lead in the CRM", async () => {
   const p = await newPage(); await p.goto(SITE + "/support"); await reveal(p); const f = p.locator("main form").last();
   let n = 0; await p.route("**/api/leads/callback", async (r) => { n++; if (n === 1) { await r.fetch(); return r.abort("connectionreset"); } return r.continue(); });
   await f.locator("input[name=name]").fill("Drop Test"); await f.locator("input[name=phone]").fill("9876500411"); await f.getByRole("button", { name: /Call me back/ }).click();
-  await p.getByText(/will call you shortly/).waitFor({ timeout: 20000 }); await p.context().close();
+  await p.waitForFunction(() => document.querySelector("#cb-err")?.textContent, null, { timeout: 20000 }); await p.context().close(); // not retried: an error, not a success
   const list = (await crm("GET", "/leads?q=9876500411")).json.leads; ok(list.length === 1, `CRM shows ${list.length} leads for one submission`);
 });
 await t("INT-G03", "Failure handling", "Callback while the database is down, then again after it recovers", "Error first; exactly one lead after the retry", async () => {

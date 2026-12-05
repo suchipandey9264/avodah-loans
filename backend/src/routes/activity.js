@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { and, count, desc, eq, getTableColumns, sql } from "drizzle-orm";
+import { and, count, desc, eq, getTableColumns, notInArray, sql } from "drizzle-orm";
 import { Router } from "express";
 import { LOAN_TYPES } from "../data/loans.js";
 import { ACTIVITY_LISTS, activities, applications, leads, lenders, users } from "../db/schema.js";
@@ -15,6 +15,7 @@ import { activityItemBody, activityPut, applicationBody, callbackLead, creditLea
 
 const r = Router();
 const MAX_ITEMS = 100;
+const CLOSED = ["rejected", "disbursed"]; // application statuses that no longer count as open
 const json = (value) => sql`${JSON.stringify(value)}::jsonb`;
 
 const toApp = (a) => ({
@@ -40,9 +41,9 @@ async function dashboard(userId) {
   return { ...out, applications: apps.map(toApp), profile: user?.profile ?? {} };
 }
 
-/** Prepends `item` to one activity list, keeping the newest MAX_ITEMS. */
-const pushItem = (userId, list, item) =>
-  db
+/** Prepends `item` to one activity list, keeping the newest MAX_ITEMS. `q` is the db or a transaction. */
+const pushItem = (userId, list, item, q = db) =>
+  q
     .insert(activities)
     .values({ userId, [list]: [item] })
     .onConflictDoUpdate({
@@ -76,19 +77,60 @@ r.post("/me/activity/:list", requireUser, async (req, res) => {
   res.status(201).json(item);
 });
 
-/** Shallow-merges `patch` into the user's profile (keys already validated: no dots / $ operators). */
+// Employment fields that belong to one type only: switching type clears the old type's, keeping shared ones
+// (annualIncome, existing EMIs, credit cards, defaults).
+const EMP_FIELDS = {
+  salaried: ["company", "companyType", "designation", "monthlySalary", "salaryMode", "salaryBank", "experience", "currentJobYears", "officePincode", "officialEmail"],
+  govt: ["company", "sector", "designation", "monthlySalary", "salaryMode", "salaryBank", "experience", "currentJobYears", "officePincode", "officialEmail"],
+  business: ["businessName", "nature", "constitution", "businessYears", "gst", "turnover", "itrYears", "officePincode"],
+  professional: ["profession", "practiceName", "registration", "businessYears", "officePincode"],
+  freelancer: ["workType", "clients", "businessYears"],
+  retired: ["company", "monthlyPension", "salaryMode", "salaryBank"],
+};
+// The CRM reads only employment.annualIncome (B-5): these types enter a monthly figure, saved as 12 × it.
+const MONTHLY = { salaried: "monthlySalary", govt: "monthlySalary", retired: "monthlyPension" };
+
+/**
+ * Merges `details` into the stored employment record the way the CRM does (INT-03); "" or null clears a field.
+ * `next.websiteAnnualIncome` remembers the income the website last saved: a stored income that differs from it was set
+ * by CRM staff and is never replaced by a figure worked out from the salary (B-5).
+ */
+function mergeEmployment(current, next, details) {
+  const emp = { ...(current.employment && typeof current.employment === "object" ? current.employment : {}) };
+  if (next.emp !== current.emp) {
+    for (const k of EMP_FIELDS[current.emp] ?? []) if (!EMP_FIELDS[next.emp]?.includes(k)) delete emp[k];
+  }
+  const websiteIncome = emp.annualIncome == null || String(emp.annualIncome) === String(next.websiteAnnualIncome);
+  for (const [k, v] of Object.entries(details)) {
+    if (v === "" || v === null) delete emp[k];
+    else emp[k] = v;
+  }
+  const monthly = MONTHLY[next.emp];
+  let income; // undefined: leave the income alone
+  if ("annualIncome" in details) income = details.annualIncome; // typed by the customer
+  else if (monthly && monthly in details && websiteIncome) income = details[monthly] === "" || details[monthly] === null ? null : String(Number(details[monthly]) * 12);
+  if (income !== undefined) {
+    if (income === "" || income === null) { delete emp.annualIncome; delete next.websiteAnnualIncome; }
+    else { emp.annualIncome = String(income); next.websiteAnnualIncome = String(income); }
+  }
+  return emp;
+}
+
+/** Merges `patch` into the user's profile (keys already validated: no dots / $ operators). */
 async function setProfile(userId, patch) {
-  const set = { profile: sql`${users.profile} || ${json(patch)}` };
-  if (typeof patch.name === "string" && patch.name) set.name = patch.name;
-  // Only update while the merged profile stays small (stops one account growing its row without limit).
-  const merged = sql`${users.profile} || ${json(patch)}`;
-  const [u] = await db
-    .update(users)
-    .set(set)
-    .where(and(eq(users.id, userId), sql`(select count(*) from jsonb_object_keys(${merged})) <= 60`))
-    .returning({ profile: users.profile });
-  if (!u) throw new HttpError(400, "Profile has too many fields");
-  return u.profile;
+  // eslint-disable-next-line no-unused-vars
+  const { name: _name, employment: details, ...rest } = patch; // the name is the account's, owned by CRM staff (B-4)
+  return db.transaction(async (tx) => {
+    const [u] = await tx.select({ profile: users.profile }).from(users).where(eq(users.id, userId)).for("update");
+    const current = u?.profile ?? {};
+    const next = { ...current, ...rest };
+    if (details || "emp" in rest) next.employment = mergeEmployment(current, next, details ?? {});
+    if (next.employment && !Object.keys(next.employment).length) delete next.employment; // as the CRM does
+    // Stops one account growing its row without limit.
+    if (Object.keys(next).length > 60) throw new HttpError(400, "Profile has too many fields");
+    await tx.update(users).set({ profile: next }).where(eq(users.id, userId));
+    return next;
+  });
 }
 
 r.patch("/me/profile", requireUser, async (req, res) => {
@@ -118,19 +160,35 @@ r.post("/applications", requireUser, async (req, res) => {
     throw new HttpError(400, `Tenure must be between ${minYears} and ${product.maxTenure} years for this loan`, { fields: { tenureMonths: "Out of range" } });
   }
 
-  const [{ n }] = await db.select({ n: count() }).from(applications).where(eq(applications.userId, req.user.id));
-  if (n >= 50) throw new HttpError(429, "You have too many applications — contact support to apply for more");
-  const [app] = await db
-    .insert(applications)
-    .values({
-      ref: "AVD" + randomBytes(4).toString("hex").toUpperCase(),
-      userId: req.user.id,
-      contact: { name: req.user.name, phone: req.user.phone, email: req.user.email },
-      lenderId: id, lenderName: lender.name, type, loanAmount, tenureMonths,
-      rate: product.rate, emi: Math.round(emiFn(loanAmount, product.rate, tenureMonths)), emp, pincode, details,
-    })
-    .returning();
-  res.status(201).json(toApp(app));
+  // One customer at a time (transaction-scoped lock, no schema change): the same open application — same lender, loan
+  // type, amount and tenure, not rejected or disbursed — is returned instead of created twice, from any device (F4).
+  const { app, created } = await db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${req.user.id}))`);
+    const [open] = await tx
+      .select({ ...getTableColumns(applications), stage: sql`to_jsonb(${applications}) ->> 'stage'` })
+      .from(applications)
+      .where(and(
+        eq(applications.userId, req.user.id), eq(applications.lenderId, id), eq(applications.type, type),
+        eq(applications.loanAmount, loanAmount), eq(applications.tenureMonths, tenureMonths),
+        notInArray(applications.status, CLOSED), sql`coalesce(to_jsonb(${applications}) ->> 'stage', '') not in ('rejected', 'disbursed')`,
+      ))
+      .limit(1);
+    if (open) return { app: open, created: false };
+    const [{ n }] = await tx.select({ n: count() }).from(applications).where(eq(applications.userId, req.user.id));
+    if (n >= 50) throw new HttpError(429, "You have too many applications — contact support to apply for more");
+    const [row] = await tx
+      .insert(applications)
+      .values({
+        ref: "AVD" + randomBytes(4).toString("hex").toUpperCase(),
+        userId: req.user.id,
+        contact: { name: req.user.name, phone: req.user.phone, email: req.user.email },
+        lenderId: id, lenderName: lender.name, type, loanAmount, tenureMonths,
+        rate: product.rate, emi: Math.round(emiFn(loanAmount, product.rate, tenureMonths)), emp, pincode, details,
+      })
+      .returning();
+    return { app: row, created: true };
+  });
+  res.status(created ? 201 : 200).json(toApp(app));
 });
 
 r.get("/applications", requireUser, async (req, res) => {
@@ -139,20 +197,26 @@ r.get("/applications", requireUser, async (req, res) => {
 
 /* ---------- public lead forms (rate-limited + captcha) ---------- */
 
-function lead(kind, list, schema) {
+/** Validates the form before the hourly limit, so typing mistakes don't use up a visitor's allowance (FSA-12). */
+const validLead = (schema) => (req, _res, next) => {
+  req.lead = parse(schema, req.body);
+  next();
+};
+
+function lead(kind, list) {
   return async (req, res) => {
-    const { name, phone, email, message, ...details } = parse(schema, req.body);
-    // Independent writes: run them together (each is a network round trip to the database).
-    await Promise.all([
-      db.insert(leads).values({ kind, name, phone, email, message, details, userId: req.user?.id }),
-      req.user && pushItem(req.user.id, list, { name, ts: Date.now() }),
-    ]);
+    const { name, phone, email, message, ...details } = req.lead;
+    // One transaction: if the activity entry fails, the lead isn't saved either, so a retry can't duplicate it (INT-08).
+    await db.transaction(async (tx) => {
+      await tx.insert(leads).values({ kind, name, phone, email, message, details, userId: req.user?.id });
+      if (req.user) await pushItem(req.user.id, list, { name, ts: Date.now() }, tx);
+    });
     // TODO: notify the sales team / CRM here.
     res.status(201).json({ ok: true });
   };
 }
 
-r.post("/leads/callback", leadLimiter, requireCaptcha("callback"), lead("callback", "callbacks", callbackLead));
-r.post("/leads/credit-report", leadLimiter, requireCaptcha("credit_report"), lead("credit-report", "credit", creditLead));
+r.post("/leads/callback", validLead(callbackLead), leadLimiter, requireCaptcha("callback"), lead("callback", "callbacks"));
+r.post("/leads/credit-report", validLead(creditLead), leadLimiter, requireCaptcha("credit_report"), lead("credit-report", "credit"));
 
 export default r;

@@ -39,7 +39,7 @@ export function AuthProvider({ children }) {
     setUser(u);
     setActivityUser(id);
     if (getToken()) loadAccount(profile);
-    const contact = { ...(name && { name }), ...(phone && { phone }), ...(email && { email }) };
+    const contact = { ...(phone && { phone }), ...(email && { email }) }; // the name stays on the account (B-4)
     if (Object.keys(contact).length) updateProfile(contact);
     try { localStorage.setItem(KEY, JSON.stringify(u)); } catch { /* storage unavailable */ }
   };
@@ -57,7 +57,13 @@ export function AuthProvider({ children }) {
 
   useEffect(() => {
     if (!initial || !getToken()) return;
-    api.me().then(({ user: u }) => loadAccount(u.profile), (err) => { if (err.status === 401) api.logout().catch(() => {}).finally(clear); });
+    api.me().then(({ user: u }) => {
+      // CRM staff may have corrected the name since this browser stored it (B-4).
+      const next = { ...initial, name: u.name ?? "" };
+      setUser(next);
+      try { localStorage.setItem(KEY, JSON.stringify(next)); } catch { /* storage unavailable */ }
+      loadAccount(u.profile);
+    }, (err) => { if (err.status === 401) api.logout().catch(() => {}).finally(clear); });
   }, []);
 
   return <AuthCtx.Provider value={{ user, login, logout }}>{children}</AuthCtx.Provider>;

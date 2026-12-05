@@ -203,7 +203,7 @@ export default function Offers() {
   // Record the search for the dashboard once results are shown.
   useEffect(() => {
     if (!valid || loading) return;
-    logSearch({ query: location.search, type: type.id, emp, amount, tenure, income: annualIncome, pincode, count: all.length, bestRate: minRate });
+    logSearch({ query: location.search, type: type.id, emp, amount, tenure, income: annualIncome, pincode, count: all.length, bestRate: all.length ? minRate : null });
   }, [valid, loading, location.search]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {

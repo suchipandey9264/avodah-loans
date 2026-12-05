@@ -8,13 +8,8 @@ import { CAPTCHA, NEEDS_CRM, captchaOn, makeCheck, ok, startStack, wait, within 
 import { NEEDS_BROWSER, launchBrowser, startPreview, startSite } from "./site.js";
 
 const TODO = {
-  "UF07": "FSA-02",
-  "UF08": "FSA-01",
   "UF12": "FSA-21",
   "UF17": "FSA-22",
-  "UF19": "FSA-05",
-  "UF20": "FSA-05",
-  "UF21": "FSA-06",
   "UF29": "FSA-19",
   "UF30": "FSA-20",
   "US01": "FSA-16",
@@ -22,8 +17,7 @@ const TODO = {
   "US03": "FSA-16",
   "US08": "FSA-16",
   "US06": "FSA-17",
-  "US11": "FSA-18",
-  "UN02": "FSA-04"
+  "US11": "FSA-18"
 };
 const OFFLINE = "captcha check needs Cloudflare's test service (TEST_CAPTCHA=off)";
 const SKIP_IF_OFFLINE = captchaOn ? {} : Object.fromEntries([].map((id) => [id, OFFLINE]));
@@ -121,7 +115,7 @@ await ctl("/api/otp-demo/on");
     f = await support(p);
     await p.route("**/api/leads/callback", () => {}); // never answered
     await f.locator("input[name=name]").fill("Ravi Kumar"); await f.locator("input[name=phone]").fill("9876500105");
-    await f.getByRole("button", { name: /Call me back/ }).click(); await wait(15000);
+    await f.getByRole("button", { name: /Call me back/ }).click(); await wait(16500); // the 15 s limit, plus time to render
     const txt = (await f.locator("button[type=submit]").textContent()).trim(); const msg = (await f.locator("#cb-err").textContent()).trim();
     await p.unroute("**/api/leads/callback");
     ok(!txt.includes("Sending") && msg, `after 15 s: button "${txt}", message "${msg}"`);
@@ -132,7 +126,7 @@ await ctl("/api/otp-demo/on");
     await q.route("**/api/leads/callback", async (r) => { n++; if (n === 1) { await r.fetch(); return r.fulfill({ status: 504, body: "" }); } return r.continue(); });
     await f.locator("input[name=name]").fill("Retry Case"); await f.locator("input[name=phone]").fill("9876500106");
     await f.getByRole("button", { name: /Call me back/ }).click();
-    await q.getByText(/will call you shortly/).waitFor({ timeout: 20000 }); await wait(500);
+    await q.waitForFunction(() => document.querySelector("#cb-err")?.textContent, null, { timeout: 20000 }); await wait(500); // not retried: an error, not a success
     const rows = await count("phone = '9876500106'"); await q.context().close();
     ok(rows === 1, `${rows} leads saved (the POST was retried after the 504)`);
   });
@@ -227,13 +221,16 @@ await ctl("/api/restart");
 {
   const p = await newPage();
   await login(p, "9876500131", "Asha Rao", "/dashboard?tab=profile");
-  await t("UF19", "Dashboard › Personal details", "Full name 'R2D2' (server rejects digits)", "Error shown in the form; screen and server agree", async () => {
-    await p.fill("input[name=name]", "R2D2"); await p.getByRole("button", { name: "Save personal details" }).click(); await wait(1500);
-    const [u] = await sql("select name from users where phone = '9876500131'"); const hi = await p.getByRole("heading", { level: 1 }).textContent();
-    ok(!(hi.includes("R2D2") && u.name !== "R2D2"), `Screen says "${hi}", server keeps "${u.name}"; toast: "${(await p.locator("[role=status]").last().textContent()).trim()}"`);
+  // B-4: CRM staff own the name, so the website shows it read-only — screen and server can't disagree on it.
+  await t("UF19", "Dashboard › Personal details", "Try to change the full name to 'R2D2'", "Name can't be edited here; screen and server agree", async () => {
+    const field = p.getByLabel("Full name");
+    ok(await field.evaluate((e) => e.readOnly && !e.name), "name field is editable or submitted with the form");
+    await p.fill("input[name=city]", "Pune"); await p.getByRole("button", { name: "Save personal details" }).click(); await p.getByText("Personal details saved").waitFor();
+    const [u] = await sql("select name, profile from users where phone = '9876500131'"); const hi = await p.getByRole("heading", { level: 1 }).textContent();
+    ok(u.name === "Asha Rao" && hi.includes("Asha") && (await field.inputValue()) === "Asha Rao" && !("name" in u.profile), `Screen says "${hi}", server keeps "${u.name}", profile ${JSON.stringify(u.profile)}`);
   });
   await t("UF20", "Dashboard › Personal details", "Email 'a@b' for a phone user", "Rejected in the form, like the server does", async () => {
-    await p.goto(BASE + "/dashboard?tab=profile"); await p.fill("input[name=name]", "Asha Rao"); await p.fill("input[name=email]", "a@b");
+    await p.goto(BASE + "/dashboard?tab=profile"); await p.fill("input[name=email]", "a@b");
     const [resp] = await Promise.all([p.waitForResponse("**/api/me/profile").catch(() => null), p.getByRole("button", { name: "Save personal details" }).click()]);
     ok(!resp, `Browser let it through; server answered ${resp?.status()}`);
   });
