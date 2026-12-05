@@ -7,8 +7,8 @@ backend/    Node + Express + PostgreSQL (Drizzle ORM) API: lenders, offer matchi
 
 ```bash
 npm run install:all   # installs both
-npm --prefix backend run seed   # creates the tables (migrations) and loads the lender catalogue into PostgreSQL (safe to re-run)
-npm run dev:backend   # API on http://localhost:4000   (terminal 1)
+npm --prefix backend run seed   # FRESH database only: loads the sample lender catalogue (tables must already exist). Re-running overwrites lender rates/products edited in the CRM.
+npm run dev:backend   # API on http://localhost:4000   (terminal 1) — no SMS provider yet: set OTP_DEMO=true in backend/.env to log in locally
 npm run dev:frontend  # site on http://localhost:5173  (terminal 2) — /api is proxied to the backend
 npm run build         # builds frontend/dist
 ```
@@ -17,7 +17,7 @@ Backend config lives in `backend/.env` (copy from `backend/.env.example`): `DATA
 
 ### Database (PostgreSQL + Drizzle)
 - Tables are defined in `backend/src/db/schema.js`: lenders, users, otps, sessions, activities, applications, leads. Free-form data (profile, activity lists, offer details, lender products) is stored as JSONB.
-- The server applies pending migrations from `backend/drizzle/` on start. After changing the schema: `npm --prefix backend run db:generate` (writes a new SQL migration), then restart or run `db:migrate`.
+- The server does **not** migrate on start: the database is shared with the CRM, whose repo owns the schema. `npm --prefix backend run db:migrate` applies this repo's migrations only when run on purpose (check with the CRM owner before running it against the shared database). The seed script no longer creates tables either: run migrations first on a fresh database.
 - `npm --prefix backend run db:studio` opens Drizzle Studio to browse the data.
 - Expired OTPs and sessions are deleted every 30 minutes (PostgreSQL has no TTL indexes).
 
@@ -35,7 +35,7 @@ Backend config lives in `backend/.env` (copy from `backend/.env.example`): `DATA
 | `GET /api/lenders/:id` | One lender + prev/next, eligibility, documents |
 | `GET /api/offers?type=&amount=&tenure=&income=` | Matched offers with EMI + eligibility (FOIR 50%) |
 | `POST /api/emi` | EMI, total payment, total interest |
-| `POST /api/auth/otp`, `/api/auth/verify` | Mobile OTP login → bearer token (`OTP_DEMO=true` accepts any 6 digits) |
+| `POST /api/auth/otp`, `/api/auth/verify` | Mobile OTP login → bearer token (`OTP_DEMO=true` under `npm run dev` accepts any 6 digits) |
 | `GET /api/auth/me`, `POST /api/auth/logout` | Session |
 | `GET/PUT /api/me/activity`, `POST /api/me/activity/:list`, `PATCH /api/me/profile` | Dashboard data (login required) |
 | `POST/GET /api/applications` | Apply to an offer / list my applications |
@@ -72,5 +72,5 @@ Every step lives in the URL, so the browser back button and shared links work.
 - Lender rates, limits and features in `loans.js` are **sample data** — replace with live data from the API.
 - Phone/email in `CONTACT` are placeholders from the reference repo.
 - Login OTP, callback, credit report and "Apply" go to the backend. Searches, saved offers and the dashboard lists are still kept in the browser (switch them to `api.activity` / `api.syncActivity`).
-- Production `.env`: `NODE_ENV=production`, `OTP_DEMO=false` (the server refuses to start with demo OTP in production), `TRUST_PROXY=1` behind Render/Nginx, and your real `TURNSTILE_SECRET_KEY` (the `1x0000…` test key lets every captcha pass).
+- Production `.env`: `NODE_ENV=production`, `OTP_DEMO=false` (the server refuses to start with `OTP_DEMO=true` outside `npm run dev`), `TRUST_PROXY=1` behind Render/Nginx, and your real `TURNSTILE_SECRET_KEY` (outside `npm run dev` the server refuses to start without one, or with a `1x0000…` test key). `CORS_ORIGIN` must list every origin the site is served from (e.g. both `https://avodahloans.com` and `https://www.avodahloans.com`): captcha tokens are checked against those hostnames, and the server refuses to start if it names only localhost. Deploy the frontend together with the API: captcha tokens carry a per-form action the API checks.
 - The hero photo is hot-linked from Unsplash; download it into `public/` (or use your own) for production.

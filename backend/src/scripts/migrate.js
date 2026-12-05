@@ -1,7 +1,11 @@
-// Applies pending SQL migrations from ./drizzle. The server also does this on start.
+// Applies pending SQL migrations from ./drizzle — only when run on purpose (the server no longer migrates on start).
+// The shared database's schema is owned by the CRM repo; check with its owner before running this against it.
 // Run: npm run db:migrate
-import { closeDB, connectDB } from "../lib/db.js";
+import { fileURLToPath } from "node:url";
+import { migrate } from "drizzle-orm/node-postgres/migrator";
+import { closeDB, connectDB, db } from "../lib/db.js";
 
 await connectDB();
+await migrate(db, { migrationsFolder: fileURLToPath(new URL("../../drizzle", import.meta.url)) });
 await closeDB();
 console.log("Migrations are up to date.");

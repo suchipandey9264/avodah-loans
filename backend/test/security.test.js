@@ -9,13 +9,6 @@ import { CAPTCHA, NEEDS_CRM, NEEDS_CRM_API, captchaOn, makeCheck, ok, startStack
 import { NEEDS_BROWSER, launchBrowser, startSite } from "./site.js";
 
 const TODO = {
-  "SC01": "S6",
-  "SC04": "SEC-01",
-  "SC04b": "SEC-01",
-  "SC04c": "SEC-01",
-  "SC06": "SEC-02",
-  "SC08": "SEC-03",
-  "SC09": "SEC-06",
   "SC13": "SEC-04",
   "SC15": "SEC-07"
 };

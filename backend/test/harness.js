@@ -74,7 +74,7 @@ async function waitHealthy(url, child, logs) {
  * Starts PGlite (+ the CRM's migrations, + the demo lenders copied read-only from src/data/loans.js),
  * the website API and, with { crm: true }, the CRM API. Returns helpers; call stop() in after().
  */
-export async function startStack({ crm = false, siteOrigin = "http://localhost:5173" } = {}) {
+export async function startStack({ crm = false, siteOrigin = "http://localhost:5173", env: envOverrides = {} } = {}) {
   if (!crmAvailable) throw new Error(NEEDS_CRM);
   const db = await PGlite.create();
   const dbPort = await freePort();
@@ -113,6 +113,7 @@ export async function startStack({ crm = false, siteOrigin = "http://localhost:5
     CORS_ORIGIN: [siteOrigin, "http://localhost:5173"].join(","),
     TURNSTILE_SECRET_KEY: captchaOn ? "1x0000000000000000000000000000000AA" : "",
     PORT: String(apiPort),
+    ...envOverrides,
   };
   const apiLogs = [];
   let api;

@@ -17,11 +17,8 @@ const TODO = {
   "INT-E01": "I2",
   "INT-B17": "I5",
   "INT-C01": "I1",
-  "INT-C02": "I1 + S2",
-  "INT-C03": "INT-07",
+  "INT-C02": "I1",
   "INT-C04": "I1",
-  "INT-D05": "INT-04",
-  "INT-D06": "S8",
   "INT-F01": "I4",
   "INT-G01": "FSA-01 + F4",
   "INT-G02": "FSA-01"

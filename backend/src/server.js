@@ -2,10 +2,10 @@ import cors from "cors";
 import express from "express";
 import { connectDB, pool } from "./lib/db.js";
 import { HttpError, session } from "./lib/http.js";
-import { captchaEnabled } from "./lib/captcha.js";
+import { captchaEnabled, captchaHostsLocalOnly, captchaTestKey } from "./lib/captcha.js";
 import { apiLimiter } from "./lib/limits.js";
 import activity from "./routes/activity.js";
-import auth, { DEMO } from "./routes/auth.js";
+import auth from "./routes/auth.js";
 import documents from "./routes/documents.js";
 import loans from "./routes/loans.js";
 
@@ -15,6 +15,18 @@ app.set("trust proxy", Number(process.env.TRUST_PROXY ?? 0));
 const PORT = Number(process.env.PORT ?? 4000);
 const origins = (process.env.CORS_ORIGIN ?? "http://localhost:5173").split(",").map((s) => s.trim());
 
+app.disable("x-powered-by");
+// API-only responses (JSON and document downloads): nothing to frame, embed or load from them (S6).
+app.use((_req, res, next) => {
+  res.set({
+    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+    "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+  });
+  next();
+});
 app.use(cors({ origin: origins }));
 app.use(express.json({ limit: "100kb" }));
 app.use("/api", apiLimiter);
@@ -48,12 +60,22 @@ app.use((err, req, res, _next) => {
   res.status(status).json({ error: status >= 500 && status !== 503 ? "Something went wrong" : message, ...(err.fields && { fields: err.fields }) });
 });
 
-if (process.env.NODE_ENV === "production" && DEMO) {
-  console.error("Refusing to start: OTP_DEMO=true lets anyone log into any account. Set OTP_DEMO=false in production.");
+// Fail closed (S1): demo login lets anyone into any account, so it only runs under NODE_ENV=development (`npm run dev`).
+if (process.env.OTP_DEMO === "true" && process.env.NODE_ENV !== "development") {
+  console.error("Refusing to start: OTP_DEMO=true is only allowed with NODE_ENV=development (npm run dev). Set OTP_DEMO=false.");
   process.exit(1);
 }
-if (process.env.NODE_ENV === "production" && process.env.TURNSTILE_SECRET_KEY?.startsWith("1x0000")) {
-  console.warn("[captcha] TURNSTILE_SECRET_KEY is Cloudflare's TEST key — every captcha passes. Use your real secret.");
+// Outside development a real captcha is required, failing closed like demo login (S4): no key means no captcha, and
+// Cloudflare's test keys pass everyone. Tokens are checked against CORS_ORIGIN's hostnames, so it must name the site.
+if (process.env.NODE_ENV !== "development") {
+  if (!captchaEnabled || captchaTestKey) {
+    console.error("Refusing to start: outside development you need your real TURNSTILE_SECRET_KEY (it is missing or a Cloudflare test key).");
+    process.exit(1);
+  }
+  if (captchaHostsLocalOnly) {
+    console.error("Refusing to start: set CORS_ORIGIN to your site's origins (e.g. https://avodahloans.com,https://www.avodahloans.com) — captcha tokens are checked against them.");
+    process.exit(1);
+  }
 }
 
 try {

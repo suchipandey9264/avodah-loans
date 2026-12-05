@@ -362,7 +362,7 @@ export default function Login() {
               </form>
             )}
             {/* Invisible unless Cloudflare asks for a check; shared by "Send OTP" and "Resend code". */}
-            <Captcha ref={captcha} className="mt-4 flex justify-center empty:hidden" />
+            <Captcha ref={captcha} action="otp" className="mt-4 flex justify-center empty:hidden" />
           </div>
 
           <p className="mt-6 text-center text-sm text-muted">

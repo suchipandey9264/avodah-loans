@@ -57,7 +57,7 @@ export function CallbackForm({ stacked = false }) {
         {busy ? "Sending…" : <>Call me back <Icon name="PhoneCall" size={16} /></>}
       </button>
       <p id="cb-err" role="alert" className={`text-sm text-flame-400 empty:hidden ${span}`}>{message}</p>
-      <Captcha ref={captcha} theme="dark" className={`empty:hidden ${span}`} />
+      <Captcha ref={captcha} action="callback" theme="dark" className={`empty:hidden ${span}`} />
     </form>
   );
 }

@@ -52,6 +52,8 @@ r.get("/offers", async (req, res) => {
   const type = LOAN_TYPES.find((t) => t.id === q.type);
   const { amount, tenure, income: annualIncome } = q;
   if (!(amount >= type.min && amount <= type.max)) throw new HttpError(400, `Amount must be between ${type.min} and ${type.max}`, { fields: { amount: "Out of range" } });
+  // Only the tenures the website offers for this loan type (same rule as its search and offers pages, FSA-11).
+  if (!type.tenures.includes(tenure)) throw new HttpError(400, `Tenure must be one of ${type.tenures.join(", ")} years for a ${type.label.toLowerCase()}`, { fields: { tenure: "Not offered" } });
 
   const list = await activeLenders({ type: type.id });
   const offers = getOffers({ type: type.id, amount, tenure, annualIncome }, emi, list).map((o) => ({ ...o, tenureMonths: tenure * 12 }));

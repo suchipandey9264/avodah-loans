@@ -13,11 +13,13 @@ export const phoneSchema = z
   .string()
   .transform(stripCountryCode)
   .pipe(z.string().regex(/^[6-9]\d{9}$/, "Enter a valid 10-digit Indian mobile number."));
+// Same linear-time pattern and length cut-off as the API (SEC-01).
 export const emailSchema = z
   .string()
   .trim()
   .toLowerCase()
-  .regex(/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/, "Enter a valid email address, like name@example.com.");
+  .max(254, { error: "Enter a valid email address, like name@example.com.", abort: true })
+  .regex(/^[^\s@]+@(?:[^\s@.]+\.)+[^\s@.]{2,}$/, "Enter a valid email address, like name@example.com.");
 export const nameSchema = z
   .string()
   .trim()

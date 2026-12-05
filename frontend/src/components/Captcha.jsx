@@ -29,7 +29,8 @@ export class CaptchaError extends Error {}
  * A token is fetched in the background once the widget renders; getToken() uses it while fresh,
  * otherwise fetches a new one. Each token is single-use.
  */
-export function Captcha({ ref, theme = "light", className = "" }) {
+/** `action` names the form ("otp", "callback", "credit_report"); the API rejects tokens minted for another form. */
+export function Captcha({ ref, action, theme = "light", className = "" }) {
   const box = useRef(null);
   const widget = useRef(null);
   const pending = useRef(null);
@@ -50,6 +51,7 @@ export function Captcha({ ref, theme = "light", className = "" }) {
         if (cancelled || !box.current) return;
         widget.current = ts.render(box.current, {
           sitekey: SITE_KEY,
+          action,
           theme,
           execution: "execute",
           appearance: "interaction-only",
@@ -72,7 +74,7 @@ export function Captcha({ ref, theme = "light", className = "" }) {
       widget.current = null;
       settle("reject", new CaptchaError("Security check was interrupted."));
     };
-  }, [theme]);
+  }, [theme, action]);
 
   useImperativeHandle(ref, () => ({
     async getToken() {

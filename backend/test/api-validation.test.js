@@ -8,17 +8,9 @@ import { CAPTCHA, NEEDS_CRM, captchaOn, makeCheck, ok, startStack, wait, within 
 
 const TODO = {
   "API-C12": "FSA-10",
-  "API-C15": "FSA-11",
-  "API-C16": "FSA-11",
   "API-G02": "FSA-15",
-  "API-P05": "FSA-07",
-  "API-P06": "FSA-07",
-  "API-P07": "FSA-07",
-  "API-P11": "FSA-08",
   "API-AP06": "F4",
   "API-D08": "FSA-14",
-  "API-V01": "FSA-09",
-  "API-V08": "FSA-03",
   "API-L07": "I5",
   "API-L09": "FSA-12",
   "API-X01": "FSA-04",

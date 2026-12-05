@@ -1,9 +1,11 @@
 import { randomBytes } from "node:crypto";
 import { and, count, desc, eq, getTableColumns, sql } from "drizzle-orm";
 import { Router } from "express";
-import { ACTIVITY_LISTS, activities, applications, leads, users } from "../db/schema.js";
+import { LOAN_TYPES } from "../data/loans.js";
+import { ACTIVITY_LISTS, activities, applications, leads, lenders, users } from "../db/schema.js";
 import { requireCaptcha } from "../lib/captcha.js";
 import { db } from "../lib/db.js";
+import { emi as emiFn, formatShort } from "../lib/emi.js";
 import { HttpError, requireUser } from "../lib/http.js";
 import { leadLimiter } from "../lib/limits.js";
 import { activityItemBody, activityPut, applicationBody, callbackLead, creditLead, parse, profilePatch } from "../lib/validate.js";
@@ -95,9 +97,27 @@ r.patch("/me/profile", requireUser, async (req, res) => {
 
 /** POST /api/applications — apply to a lender offer. */
 r.post("/applications", requireUser, async (req, res) => {
-  const { id, name, type, loanAmount, tenureMonths, rate, emi, emp, pincode, ...details } = parse(applicationBody, req.body);
+  // eslint-disable-next-line no-unused-vars
+  const { id, name, type, loanAmount, tenureMonths, rate: _rate, emi: _emi, emp, pincode, ...details } = parse(applicationBody, req.body);
   delete details.ref; delete details.status; delete details.ts;
   if (JSON.stringify(details).length > 8000) throw new HttpError(400, "Application details are too large");
+
+  // Price and limits come from the lender table, never from the browser (S2): unknown or inactive lenders, products
+  // the lender doesn't offer, and amounts or tenures outside the loan type's and the product's limits are refused.
+  const [lender] = await db.select({ name: lenders.name, products: lenders.products }).from(lenders)
+    .where(and(eq(lenders.id, id), eq(lenders.active, true))).limit(1);
+  const product = lender?.products.find((p) => p.type === type);
+  if (!product) throw new HttpError(400, "This lender doesn't offer that loan right now", { fields: { id: "Not available" } });
+  const loan = LOAN_TYPES.find((t) => t.id === type);
+  const maxAmount = Math.min(loan.max, product.maxAmount);
+  if (loanAmount < loan.min || loanAmount > maxAmount) {
+    throw new HttpError(400, `Loan amount must be between ${formatShort(loan.min)} and ${formatShort(maxAmount)}`, { fields: { loanAmount: "Out of range" } });
+  }
+  const minYears = product.minTenure ?? 1;
+  if (tenureMonths < minYears * 12 || tenureMonths > product.maxTenure * 12) {
+    throw new HttpError(400, `Tenure must be between ${minYears} and ${product.maxTenure} years for this loan`, { fields: { tenureMonths: "Out of range" } });
+  }
+
   const [{ n }] = await db.select({ n: count() }).from(applications).where(eq(applications.userId, req.user.id));
   if (n >= 50) throw new HttpError(429, "You have too many applications — contact support to apply for more");
   const [app] = await db
@@ -106,8 +126,8 @@ r.post("/applications", requireUser, async (req, res) => {
       ref: "AVD" + randomBytes(4).toString("hex").toUpperCase(),
       userId: req.user.id,
       contact: { name: req.user.name, phone: req.user.phone, email: req.user.email },
-      lenderId: id, lenderName: name, type, loanAmount,
-      tenureMonths, rate, emi, emp, pincode, details,
+      lenderId: id, lenderName: lender.name, type, loanAmount, tenureMonths,
+      rate: product.rate, emi: Math.round(emiFn(loanAmount, product.rate, tenureMonths)), emp, pincode, details,
     })
     .returning();
   res.status(201).json(toApp(app));
@@ -132,7 +152,7 @@ function lead(kind, list, schema) {
   };
 }
 
-r.post("/leads/callback", leadLimiter, requireCaptcha, lead("callback", "callbacks", callbackLead));
-r.post("/leads/credit-report", leadLimiter, requireCaptcha, lead("credit-report", "credit", creditLead));
+r.post("/leads/callback", leadLimiter, requireCaptcha("callback"), lead("callback", "callbacks", callbackLead));
+r.post("/leads/credit-report", leadLimiter, requireCaptcha("credit_report"), lead("credit-report", "credit", creditLead));
 
 export default r;

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, eq, gt } from "drizzle-orm";
+import { and, eq, gt, sql } from "drizzle-orm";
 import { sessions, users } from "../db/schema.js";
 import { db } from "./db.js";
 
@@ -25,7 +25,17 @@ export async function session(req, _res, next) {
     .select({ user: users })
     .from(sessions)
     .innerJoin(users, eq(sessions.userId, users.id))
-    .where(and(eq(sessions.tokenHash, tokenHash), gt(sessions.expiresAt, new Date())))
+    .where(
+      and(
+        eq(sessions.tokenHash, tokenHash),
+        gt(sessions.expiresAt, new Date()),
+        // Customer sessions of active customer accounts only: a CRM staff token, a staff account or a suspended/pending
+        // account never opens the website API (S8, INT-04). These columns are CRM-owned: read via to_jsonb (null-safe).
+        sql`coalesce(to_jsonb(${sessions}) ->> 'kind', 'customer') = 'customer'`,
+        sql`to_jsonb(${users}) ->> 'role_id' is null`,
+        sql`coalesce(to_jsonb(${users}) ->> 'status', 'active') = 'active'`,
+      ),
+    )
     .limit(1);
   if (row) {
     req.tokenHash = tokenHash;
