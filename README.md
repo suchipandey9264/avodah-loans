@@ -21,6 +21,12 @@ Backend config lives in `backend/.env` (copy from `backend/.env.example`): `DATA
 - `npm --prefix backend run db:studio` opens Drizzle Studio to browse the data.
 - Expired OTPs and sessions are deleted every 30 minutes (PostgreSQL has no TTL indexes).
 
+### Tests (`backend/test/`)
+`npm --prefix backend test` runs everything: unit tests, API validation, security, browser (page and form) checks and the website ↔ CRM integration checks. Narrower: `test:unit`, `test:api`, `test:e2e`, `test:integration`.
+- Each test file starts its own **throwaway in-memory PostgreSQL** (PGlite) with the CRM's migrations and the demo lenders, plus the website API (and the CRM API where needed) on free ports. `backend/.env` is never loaded, so tests never touch Neon.
+- Needs the CRM repo next to this one (`../CRM`, or set `CRM_DIR`) because it owns the shared schema, Google Chrome for browser checks (`CHROME_PATH`), and internet for Cloudflare's test captcha (`TEST_CAPTCHA=off` to run offline).
+- Checks for issues that are still open are marked TODO with their audit issue ID: they run and report, but don't fail the run until fixed.
+
 ## API (`backend/src/routes/`)
 | Method & path | What it does |
 |---|---|

@@ -9,7 +9,12 @@
     "seed": "node --env-file-if-exists=.env src/scripts/seed.js",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "node --env-file-if-exists=.env src/scripts/migrate.js",
-    "db:studio": "drizzle-kit studio"
+    "db:studio": "drizzle-kit studio",
+    "test": "node --test --test-concurrency=1 \"src/**/*.test.js\" \"test/*.test.js\"",
+    "test:unit": "node --test \"src/**/*.test.js\"",
+    "test:api": "node --test --test-concurrency=1 test/api-validation.test.js test/security.test.js",
+    "test:e2e": "node --test --test-concurrency=1 \"test/e2e-*.test.js\"",
+    "test:integration": "node --test --test-concurrency=1 test/integration-crm.test.js"
   },
   "dependencies": {
     "cors": "^2.8.5",
@@ -20,6 +25,9 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "drizzle-kit": "^0.31.11"
+    "@electric-sql/pglite": "^0.5.17",
+    "@electric-sql/pglite-socket": "^0.2.20",
+    "drizzle-kit": "^0.31.11",
+    "playwright-core": "^1.65.2"
   }
 }
