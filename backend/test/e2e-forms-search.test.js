@@ -12,10 +12,6 @@ const TODO = {
   "UF17": "FSA-22",
   "UF29": "FSA-19",
   "UF30": "FSA-20",
-  "US01": "FSA-16",
-  "US02": "FSA-16",
-  "US03": "FSA-16",
-  "US08": "FSA-16",
   "US06": "FSA-17",
   "US11": "FSA-18"
 };
@@ -283,7 +279,7 @@ await ctl("/api/restart");
 
   /* Lenders search */
   const lenders = async (q) => { await p.getByLabel("Search lenders").fill(q); await wait(250); return (await p.locator("main ul li.lender-tile h2").allTextContents()); };
-  await p.goto(BASE + "/lenders");
+  await p.goto(BASE + "/lenders"); await p.locator("main ul li.lender-tile").first().waitFor(); // the list loads from the API (Phase 3.1)
   await t("US01", "Lenders search", "'SBI'", "State Bank of India", async () => { const r = await lenders("SBI"); ok(r.includes("State Bank of India"), `Results: ${r.join(", ") || "none"}`); });
   await t("US02", "Lenders search", "'PNB', 'BoB', 'BOI'", "Each finds its bank", async () => { const miss = []; for (const [q, n] of [["PNB", "Punjab National Bank"], ["BoB", "Bank of Baroda"], ["BOI", "Bank of India"]]) if (!(await lenders(q)).includes(n)) miss.push(q); ok(!miss.length, `No result for: ${miss.join(", ")}`); });
   await t("US03", "Lenders search", "Registered name 'Industrial Development'", "IDBI Bank", async () => { const r = await lenders("Industrial Development"); ok(r.includes("IDBI Bank"), `Results: ${r.join(", ") || "none"}`); });

@@ -112,6 +112,122 @@ else {
           assert.ok(await p.getByText("Mon–Sat, 9am–7pm").count());
           await p.context().close();
         });
+
+        /* ---------- 3.1: lenders and offers from the CRM-managed lenders table (I1, FSA-16) ---------- */
+        const HOME = "/offers?type=home&emp=salaried&amount=3500000&tenure=20&pincode=400001&income=1800000";
+        const newPage = async () => {
+          const p = await (await browser.newContext()).newPage();
+          p.errors = [];
+          p.on("pageerror", (e) => p.errors.push(e.message));
+          return p;
+        };
+        const offersReady = (p) => p.getByRole("heading", { level: 1, name: /Offers/ }).waitFor({ timeout: 20000 });
+        const addLender = (id, name, logo) => stack.sql(`insert into lenders (id, name, full_name, logo, kind, tier, sort_order, products, fee, about, lowest_rate)
+          values ('${id}', '${name}', '${name} Ltd.', ${logo === null ? "null" : `'${logo}'`}, 'PVT Bank', 3, 900, '[{"type":"home","rate":8.1,"maxAmount":20000000,"maxTenure":30}]', null, null, 8.1)`);
+
+        await test("I1: a rate changed in the CRM shows on the Offers, Lenders and lender pages", async () => {
+          await stack.sql(`update lenders set name = 'State Bank of India', active = true, lowest_rate = 6.85,
+            products = '[{"type":"home","rate":6.85,"maxAmount":50000000,"maxTenure":30,"features":["Door step service"]}]' where id = 'sbi'`);
+          const p = await newPage();
+          await p.goto(site.url + HOME); await offersReady(p);
+          assert.match(await p.locator("li.offer-card", { has: p.locator("a[href='/lenders/sbi']") }).first().textContent(), /6\.85%/);
+          await p.goto(site.url + "/lenders"); await p.locator("li.lender-tile").first().waitFor();
+          assert.match(await p.locator("li.lender-tile", { has: p.locator("a[href='/lenders/sbi']") }).textContent(), /6\.85%/);
+          await p.goto(site.url + "/lenders/sbi");
+          assert.match(await p.locator("#ld-panel").textContent(), /6\.85%/);
+          assert.deepEqual(p.errors, []);
+          await p.context().close();
+        });
+
+        await test("I1: a lender deactivated in the CRM disappears from the list, the offers and the filter, and its page redirects", async () => {
+          await stack.sql("update lenders set active = false where id = 'boi'");
+          const p = await newPage();
+          await p.goto(site.url + "/lenders"); await p.locator("li.lender-tile").first().waitFor();
+          assert.equal(await p.locator("a[href='/lenders/boi']").count(), 0, "listed on the Lenders page");
+          await p.goto(site.url + HOME); await offersReady(p);
+          assert.equal(await p.locator("li.offer-card a[href='/lenders/boi']").count(), 0, "offered");
+          const filterNames = await p.locator("aside label span.font-semibold").allTextContents();
+          assert.ok(filterNames.length && !filterNames.includes("Bank of India"), "in the lender filter"); // exact name: "State Bank of India" etc. stay
+          await p.goto(site.url + "/lenders/boi"); await p.waitForURL((u) => u.pathname === "/lenders");
+          await p.context().close();
+        });
+
+        await test("I1: logos — none or an invalid value shows initials; a catalogue name, a site path and an https link show the image", async () => {
+          await addLender("nologo", "Nologo Finance", null);
+          await addLender("badlogo", "Badlogo Capital", "javascript:alert(1)");
+          await addLender("pathlogo", "Pathlogo Bank", "/bank-logos/sbi.png");
+          await addLender("httpslogo", "Httpslogo Bank", "https://logos.example/h.png");
+          const p = await newPage();
+          await p.route("https://logos.example/**", (r) => r.fulfill({ status: 200, contentType: "image/png", body: Buffer.from("89504E470D0A1A0A0000000D49484452000000010000000108060000001F15C4890000000D4944415478DA6364F8FFBF1E000502027F1A0C2D0000000049454E44AE426082", "hex") }));
+          await p.goto(site.url + "/lenders"); await p.locator("li.lender-tile").first().waitFor();
+          const tile = (id) => p.locator("li.lender-tile", { has: p.locator(`a[href='/lenders/${id}']`) });
+          assert.equal(await tile("nologo").locator("img").count(), 0);
+          assert.match(await tile("nologo").textContent(), /^NF/);
+          assert.equal(await tile("badlogo").locator("img").count(), 0, "an invalid logo value was used as an image");
+          assert.equal(await tile("pathlogo").locator("img").getAttribute("src"), "/bank-logos/sbi.png");
+          assert.equal(await tile("httpslogo").locator("img").getAttribute("src"), "https://logos.example/h.png");
+          assert.equal(await tile("hdfc").locator("img").getAttribute("src"), "/bank-logos/hdfs.png");
+          assert.deepEqual(p.errors, []);
+          await p.context().close();
+        });
+
+        await test("I1: if the lender list can't load, the Lenders page shows an error and Try again recovers", async () => {
+          const p = await newPage();
+          await p.route("**/api/lenders", (r) => r.fulfill({ status: 500, contentType: "application/json", body: '{"error":"Something went wrong"}' }));
+          await p.goto(site.url + "/lenders");
+          await p.getByRole("alert").filter({ hasText: "We couldn’t load the lenders" }).waitFor();
+          await p.unroute("**/api/lenders");
+          await p.getByRole("button", { name: "Try again" }).click();
+          await p.locator("li.lender-tile").first().waitFor();
+          assert.equal(await p.getByRole("alert").count(), 0);
+          await p.context().close();
+        });
+
+        await test("I1: if offers can't load, the page shows an error, no search is recorded, and Try again recovers", async () => {
+          const p = await newPage();
+          const searches = () => p.evaluate(() => JSON.parse(localStorage.getItem("avodah.activity.guest") ?? "{}").searches ?? []);
+          await p.route("**/api/offers?*", (r) => r.fulfill({ status: 500, contentType: "application/json", body: '{"error":"Something went wrong"}' }));
+          await p.goto(site.url + HOME);
+          await p.getByRole("alert").filter({ hasText: "We couldn’t load offers right now" }).waitFor();
+          assert.equal((await searches()).length, 0, "a failed search was recorded on the dashboard");
+          await p.unroute("**/api/offers?*");
+          await p.getByRole("button", { name: "Try again" }).click(); await offersReady(p);
+          assert.ok(await p.locator("li.offer-card").count());
+          await p.waitForFunction(() => (JSON.parse(localStorage.getItem("avodah.activity.guest") ?? "{}").searches ?? []).length === 1, null, { timeout: 5000 });
+          await p.context().close();
+        });
+
+        await test("I1: a search no lender offers shows the empty state", async () => {
+          const car = (await stack.sql(`select id from lenders where active and products @> '[{"type":"car"}]'`)).map((r) => `'${r.id}'`);
+          await stack.sql(`update lenders set active = false where id in (${car.join(",")})`);
+          try {
+            const p = await newPage();
+            await p.goto(site.url + "/offers?type=car&emp=salaried&amount=800000&tenure=5&pincode=400001&income=1800000"); await offersReady(p);
+            await p.getByText("No lender offers a car loan for these details").waitFor();
+            assert.equal(await p.locator("li.offer-card").count(), 0);
+            await p.context().close();
+          } finally {
+            await stack.sql(`update lenders set active = true where id in (${car.join(",")})`);
+          }
+        });
+
+        await test("I1: a saved salary bank that isn't in the CRM lender list stays selected and is kept after saving", async () => {
+          const p = await newPage();
+          await p.goto(`${site.url}/login?next=${encodeURIComponent("/dashboard")}`);
+          await p.fill("#l-name", "Bank Keeper"); await p.fill("#l-contact", "9300000101");
+          await p.getByRole("button", { name: /Send OTP/ }).click(); await p.getByRole("button", { name: "Fill it" }).click();
+          await p.getByRole("button", { name: /Verify & continue/ }).click(); await p.waitForURL((u) => !u.pathname.startsWith("/login"));
+          await stack.sql(`update users set profile = '{"emp":"salaried","employment":{"company":"Infosys","salaryBank":"Old Co-operative Bank","updatedAt":1}}' where phone = '9300000101'`);
+          await p.goto(site.url + "/dashboard?tab=employment");
+          await p.getByLabel("Designation").waitFor();
+          await p.waitForLoadState("networkidle"); // the lender list has loaded into the dropdown
+          assert.equal(await p.getByLabel("Salary account bank").inputValue(), "Old Co-operative Bank");
+          await p.getByLabel("Designation").fill("Analyst");
+          await p.getByRole("button", { name: "Save employment details" }).click(); await p.getByText("Employment details saved").waitFor();
+          const [{ e }] = await stack.sql("select profile->'employment' as e from users where phone = '9300000101'");
+          assert.deepEqual([e.salaryBank, e.designation, e.company], ["Old Co-operative Bank", "Analyst", "Infosys"]);
+          await p.context().close();
+        });
       } finally {
         await within(browser.close());
         await within(site.close());

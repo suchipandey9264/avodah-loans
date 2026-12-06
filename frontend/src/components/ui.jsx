@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   House, Briefcase, User, Car, GraduationCap, LandPlot, CreditCard, HeartPulse, Search, Zap,
   Handshake, ShieldCheck, ClipboardCheck, Scale, BadgeCheck, FileUp, Banknote, ArrowRight,
@@ -24,6 +25,27 @@ const Icons = {
 export function Icon({ name, size = 22, className = "", strokeWidth = 1.75, ...rest }) {
   const Cmp = Icons[name] ?? Icons.Circle;
   return <Cmp size={size} strokeWidth={strokeWidth} className={className} aria-hidden="true" {...rest} />;
+}
+
+/**
+ * Image URL for a lender logo as the CRM stores it: a catalogue name (sbi → /bank-logos/sbi.png), a site path or an
+ * https link. Anything else gives null (initials are shown instead); names can't leave /bank-logos/.
+ */
+export function logoSrc(logo) {
+  if (typeof logo !== "string" || logo.includes("..")) return null;
+  if (/^https:\/\/[^\s"'<>]+$/.test(logo) || /^\/[\w./-]+$/.test(logo)) return logo;
+  return /^\w[\w .-]*$/.test(logo) ? `/bank-logos/${encodeURIComponent(logo)}.png` : null;
+}
+
+/** A lender's logo, or its initials when it has none or the image fails to load (e.g. a new lender added in the CRM). */
+export function LenderLogo({ logo, name = "", alt = "", className = "", style, ...rest }) {
+  const src = logoSrc(logo);
+  const [failed, setFailed] = useState(null); // the src that failed
+  if (!src || failed === src) {
+    const initials = name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("") || "?";
+    return <span role={alt ? "img" : undefined} aria-label={alt || undefined} aria-hidden={alt ? undefined : "true"} className={`grid place-items-center text-xs font-bold text-brand-700 ${className}`} style={style}>{initials}</span>;
+  }
+  return <img src={src} alt={alt} onError={() => setFailed(src)} className={className} style={style} {...rest} />;
 }
 
 /** Brand logo. `tone="dark"` = dark text for light backgrounds; `"light"` = white text for dark ones. */

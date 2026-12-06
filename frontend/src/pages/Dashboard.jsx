@@ -3,11 +3,11 @@ import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { contactLabel, useAuth } from "../lib/auth";
 import { api, getToken } from "../lib/api";
 import { clearActivity, removeSearch, toggleSaved, updateProfile, useActivity } from "../lib/activity";
-import { EMPLOYMENT, LENDERS, LOAN_TYPES, empById, loanById } from "../lib/loans";
+import { EMPLOYMENT, LOAN_TYPES, empById, loanById, useLenders } from "../lib/loans";
 import { formatINR, formatShort } from "../lib/emi";
 import { emailSchema, panSchema, phoneSchema, pincodeSchema } from "../lib/schemas";
 import { gsap, useGSAP, MOTION_OK } from "../lib/motion";
-import { Icon, LoanIcon } from "../components/ui";
+import { Icon, LenderLogo, LoanIcon } from "../components/ui";
 
 const TABS = [
   { id: "overview", label: "Overview", icon: "LayoutDashboard" },
@@ -21,7 +21,6 @@ const TABS = [
 ];
 
 const STAGES = ["Submitted", "Advisor call", "Documents", "Sanction", "Disbursal"];
-const BANKS = LENDERS.filter((l) => l.kind.includes("Bank")).map((l) => l.name).sort();
 const BORROW_TYPES = ["home", "lap", "business", "car", "personal", "education"];
 const EXPERIENCE = ["Less than 1 year", "1–2 years", "2–3 years", "3–5 years", "5–10 years", "10+ years"];
 
@@ -76,7 +75,6 @@ function Empty({ icon, title, text, to, cta }) {
   );
 }
 
-const lenderByName = (name) => LENDERS.find((l) => l.name === name);
 
 /** One request type (credit reports, callbacks): what it is, past requests with status, and how to make one. */
 function RequestCard({ icon, tone, title, sub, list, label, to, cta }) {
@@ -119,6 +117,7 @@ function RequestCard({ icon, tone, title, sub, list, label, to, cta }) {
 
 /** Comparisons the user opened on the offers page: loan type, the lenders side by side, and a way back in. */
 function Comparisons({ list }) {
+  const { lenders } = useLenders();
   return (
     <section className="dash-anim rounded-2xl border border-line bg-white p-4 sm:p-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -154,13 +153,13 @@ function Comparisons({ list }) {
                 {/* Lenders side by side, "vs" between them */}
                 <ol className="mt-3 flex flex-wrap items-center gap-2" aria-label="Lenders compared">
                   {c.names.map((name, i) => {
-                    const l = lenderByName(name);
+                    const l = lenders?.find((x) => x.name === name);
                     return (
                       <li key={name} className="flex items-center gap-2">
                         {i > 0 && <span aria-hidden="true" className="grid size-6 place-items-center rounded-full bg-brand-700 text-[10px] font-bold text-white">vs</span>}
                         <span className="flex items-center gap-2 rounded-lg bg-white py-1.5 pr-3 pl-1.5 ring-1 ring-line">
                           <span className="grid h-7 w-10 place-items-center">
-                            {l ? <img src={`/bank-logos/${l.logo}.png`} alt="" className="max-h-full max-w-full object-contain" /> : <Icon name="Landmark" size={16} className="text-muted" />}
+                            {l ? <LenderLogo logo={l.logo} name={l.name} className="max-h-full max-w-full object-contain" /> : <Icon name="Landmark" size={16} className="text-muted" />}
                           </span>
                           <span className="text-sm font-medium">{name}</span>
                         </span>
@@ -263,13 +262,15 @@ const STATUS_STEP = { submitted: 1, in_review: 2, approved: 4, disbursed: 5 };
 
 function ApplicationCard({ a }) {
   const t = loanById(a.type);
+  const { lenders } = useLenders();
+  const logo = a.logo ?? lenders?.find((l) => l.id === a.lenderId)?.logo; // applications from the server carry no logo
   const rejected = (a.stage ?? a.status) === "rejected";
   const stage = STAGE_STEP[a.stage] ?? STATUS_STEP[a.status] ?? 1;
   return (
     <li className="dash-anim rounded-2xl border border-line bg-white p-4 sm:p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <Link to={`/lenders/${a.lenderId}`} className="flex items-center gap-3">
-          <span className="grid h-12 w-16 shrink-0 place-items-center rounded-xl bg-white p-1 ring-1 ring-line">{a.logo ? <img src={`/bank-logos/${a.logo}.png`} alt="" className="max-h-full max-w-full object-contain" /> : <Icon name="Landmark" size={20} className="text-muted" />}</span>
+          <span className="grid h-12 w-16 shrink-0 place-items-center rounded-xl bg-white p-1 ring-1 ring-line">{logo ? <LenderLogo logo={logo} name={a.name} className="max-h-full max-w-full object-contain" /> : <Icon name="Landmark" size={20} className="text-muted" />}</span>
           <span className="leading-tight">
             <span className="block font-bold hover:text-brand-700">{a.name}</span>
             <span className="text-sm text-muted">{t.label} · applied {ago(a.ts)}</span>
@@ -522,6 +523,10 @@ function EmploymentForm({ profile, onSaved }) {
   const [income, setIncome] = useState(monthlyIncome(e));
   const [emis, setEmis] = useState(Number(e.existingEmi) || 0);
   const info = empById(emp);
+  const { lenders } = useLenders();
+  // Banks from the CRM's lender list. The saved bank stays an option even if it's no longer listed (renamed, deactivated
+  // or still loading), so saving this form never changes it.
+  const banks = [...new Set([...(lenders ?? []).filter((l) => l.kind?.includes("Bank")).map((l) => l.name), e.salaryBank].filter((b) => b && b !== "Other bank"))].sort();
   const group = info?.group;
   const est = eligibleAmount(income, emis);
 
@@ -580,7 +585,7 @@ function EmploymentForm({ profile, onSaved }) {
             <Text label="Designation" name="designation" defaultValue={e.designation} autoComplete="organization-title" />
             <Rupees label="Net monthly salary (in hand)" name="monthlySalary" defaultValue={e.monthlySalary} onValue={setIncome} />
             <Select label="Salary received via" name="salaryMode" defaultValue={e.salaryMode} options={["Bank transfer", "Cheque", "Cash"]} />
-            <Select label="Salary account bank" name="salaryBank" defaultValue={e.salaryBank} options={[...BANKS, "Other bank"]} />
+            <Select label="Salary account bank" name="salaryBank" defaultValue={e.salaryBank} options={[...banks, "Other bank"]} />
             <Select label="Total work experience" name="experience" defaultValue={e.experience} options={EXPERIENCE} />
             <Select label="Years in current job" name="currentJobYears" defaultValue={e.currentJobYears} options={EXPERIENCE} />
             <Text label="Office pincode" name="officePincode" defaultValue={e.officePincode} inputMode="numeric" maxLength={6} pattern="[1-9][0-9]{5}" title="6-digit pincode" />
@@ -627,7 +632,7 @@ function EmploymentForm({ profile, onSaved }) {
             <Text label="Former employer" name="company" defaultValue={e.company} autoComplete="organization" className="sm:col-span-2" />
             <Rupees label="Monthly pension" name="monthlyPension" defaultValue={e.monthlyPension} onValue={setIncome} />
             <Select label="Pension received via" name="salaryMode" defaultValue={e.salaryMode} options={["Bank transfer", "Cheque"]} />
-            <Select label="Pension account bank" name="salaryBank" defaultValue={e.salaryBank} options={[...BANKS, "Other bank"]} />
+            <Select label="Pension account bank" name="salaryBank" defaultValue={e.salaryBank} options={[...banks, "Other bank"]} />
           </Fieldset>
         )}
 
@@ -1027,7 +1032,7 @@ export default function Dashboard() {
                     {a.saved.map((s) => (
                       <li key={s.key} className="dash-anim grid gap-4 rounded-2xl border border-line bg-white p-4 md:grid-cols-[minmax(0,1.4fr)_minmax(0,1.6fr)_auto] md:items-center">
                         <Link to={`/lenders/${s.lenderId}`} className="flex items-center gap-3">
-                          <span className="grid h-12 w-16 shrink-0 place-items-center rounded-xl bg-white p-1 ring-1 ring-line"><img src={`/bank-logos/${s.logo}.png`} alt="" className="max-h-full max-w-full object-contain" /></span>
+                          <span className="grid h-12 w-16 shrink-0 place-items-center rounded-xl bg-white p-1 ring-1 ring-line"><LenderLogo logo={s.logo} name={s.name} className="max-h-full max-w-full object-contain" /></span>
                           <span className="leading-tight"><span className="block font-bold">{s.name}</span><span className="text-sm text-muted">{loanById(s.type).label} · saved {ago(s.ts)}</span></span>
                         </Link>
                         <dl className="grid grid-cols-3 gap-2 text-sm">

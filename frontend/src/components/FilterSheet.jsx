@@ -1,7 +1,7 @@
 import { useDeferredValue, useMemo, useState } from "react";
-import { LENDER_KINDS } from "../lib/loans";
+import { LENDER_KINDS, matchesLender } from "../lib/loans";
 import Dialog from "./Dialog";
-import { Icon } from "./ui";
+import { Icon, LenderLogo } from "./ui";
 
 export const RATE_STOPS = [7, 8, 9, 10, 11, 12, 13, 14, 15, 16]; // 16 = any rate
 const QUICK_RATES = [16, 8, 9, 10, 12];
@@ -50,7 +50,7 @@ export function FilterPanel({ offers, value, onChange }) {
   const kindCounts = useMemo(() => Object.fromEntries(LENDER_KINDS.map((k) => [k.id, offers.filter((o) => o.kind === k.id).length])), [offers]);
   const rateCounts = useMemo(() => Object.fromEntries(QUICK_RATES.map((r) => [r, r >= 16 ? offers.length : offers.filter((o) => o.rate <= r).length])), [offers]);
   const shown = useMemo(
-    () => (query ? lenders.filter((l) => l.name.toLowerCase().includes(query) || l.fullName?.toLowerCase().includes(query)) : lenders),
+    () => lenders.filter((l) => matchesLender(l, query)), // short name, id (sbi, pnb…) or registered name (FSA-16)
     [lenders, query]
   );
 
@@ -129,7 +129,7 @@ export function FilterPanel({ offers, value, onChange }) {
                 aside={<span className="shrink-0 rounded-md bg-brand-50 px-1.5 py-0.5 text-xs font-semibold text-brand-700 tabular-nums">{l.rate.toFixed(2)}%</span>}
               >
                 <span className="flex items-center gap-2.5">
-                  <img src={`/bank-logos/${l.logo}.png`} alt="" loading="lazy" className="h-7 w-10 shrink-0 rounded bg-white object-contain" />
+                  <LenderLogo logo={l.logo} name={l.name} loading="lazy" className="h-7 w-10 shrink-0 rounded bg-white object-contain" />
                   <span className="min-w-0 leading-tight">
                     <span className="block text-sm font-semibold">{l.name}</span>
                     {l.fullName && l.fullName !== l.name && <span className="mt-0.5 block text-[11px] text-muted">{l.fullName}</span>}

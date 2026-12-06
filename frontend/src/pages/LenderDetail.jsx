@@ -1,12 +1,13 @@
 import { useRef, useState } from "react";
 import { Link, Navigate, useParams } from "react-router-dom";
-import { DOCUMENTS, ELIGIBILITY, LENDERS, kindLabel, lenderById, loanById } from "../lib/loans";
+import { DOCUMENTS, ELIGIBILITY, kindLabel, loanById, useLenders } from "../lib/loans";
 import { emi, formatINR, formatShort } from "../lib/emi";
 import { gsap, useGSAP, MOTION_OK } from "../lib/motion";
-import { Icon } from "../components/ui";
+import { Icon, LenderLogo } from "../components/ui";
 
 function ProductPanel({ lender, product }) {
   const type = loanById(product.type);
+  const fee = product.processingFee ?? lender.fee; // the CRM's product fee when set, as on the offers page
   const maxAmt = Math.min(type.max, product.maxAmount);
   const [amount, setAmount] = useState(Math.min(type.defaultAmount, maxAmt));
   const [years, setYears] = useState(type.defaultTenure);
@@ -26,7 +27,7 @@ function ProductPanel({ lender, product }) {
         </dl>
         <p className="mt-6 text-sm font-semibold">Key features</p>
         <ul className="mt-3 grid gap-2">
-          {[...product.features, `Processing fee ${lender.fee}`].map((f) => (
+          {[...(product.features ?? []), ...(fee ? [`Processing fee ${fee}`] : [])].map((f) => (
             <li key={f} className="flex items-center gap-3 text-muted">
               <span className="grid size-6 place-items-center rounded-full bg-green-50 text-success"><Icon name="Check" size={14} strokeWidth={2.5} /></span>
               {f}
@@ -64,7 +65,9 @@ function ProductPanel({ lender, product }) {
 
 export default function LenderDetail() {
   const { id } = useParams();
-  const lender = lenderById(id);
+  const { lenders, error, retry } = useLenders();
+  const all = lenders ?? [];
+  const lender = all.find((l) => l.id === id);
   const root = useRef(null);
   const [productType, setProductType] = useState(null);
   const [profile, setProfile] = useState("salaried");
@@ -79,17 +82,32 @@ export default function LenderDetail() {
       });
       return () => mm.revert();
     },
-    { scope: root, dependencies: [id], revertOnUpdate: true }
+    { scope: root, dependencies: [id, lenders], revertOnUpdate: true }
   );
 
+  if (error) {
+    return (
+      <section role="alert" className="container-x grid min-h-[50dvh] place-content-center py-16 text-center">
+        <h1 className="text-3xl font-bold">We couldn’t load this lender</h1>
+        <p className="mt-2 text-muted">{error}</p>
+        <div className="mt-6 flex justify-center gap-3">
+          <Link to="/lenders" className="btn-ghost border-line">All lenders</Link>
+          <button onClick={retry} className="btn-primary"><Icon name="RotateCcw" size={16} /> Try again</button>
+        </div>
+      </section>
+    );
+  }
+  if (!lenders) return <p role="status" className="container-x min-h-[50dvh] py-16 text-center text-muted">Loading lender…</p>;
+  // Unknown, or deactivated in the CRM: back to the list.
   if (!lender) return <Navigate to="/lenders" replace />;
 
-  const idx = LENDERS.findIndex((l) => l.id === id);
-  const prev = LENDERS[(idx - 1 + LENDERS.length) % LENDERS.length];
-  const next = LENDERS[(idx + 1) % LENDERS.length];
-  const product = lender.products.find((p) => p.type === productType) ?? lender.products[0];
-  const similar = LENDERS.filter((l) => l.kind === lender.kind && l.id !== lender.id).slice(0, 4);
-  const maxLoan = Math.max(...lender.products.map((p) => p.maxAmount));
+  const idx = all.findIndex((l) => l.id === id);
+  const prev = all[(idx - 1 + all.length) % all.length];
+  const next = all[(idx + 1) % all.length];
+  const product = lender.products.find((p) => p.type === productType) ?? lender.products[0]; // none for a lender without products
+  const similar = all.filter((l) => l.kind === lender.kind && l.id !== lender.id).slice(0, 4);
+  const maxLoan = lender.products.length ? Math.max(...lender.products.map((p) => p.maxAmount)) : null;
+  const rateFrom = (l) => (l.lowestRate != null ? `${l.lowestRate.toFixed(2)}%` : "—");
 
   return (
     <div ref={root} key={id} className="bg-paper pb-12">
@@ -102,29 +120,29 @@ export default function LenderDetail() {
               <li aria-hidden="true">/</li>
               <li aria-current="page" className="font-medium text-ink">{lender.name}</li>
             </ol>
-            <span className="tabular-nums text-muted">{idx + 1} of {LENDERS.length}</span>
+            <span className="tabular-nums text-muted">{idx + 1} of {all.length}</span>
           </nav>
 
           <div className="mt-6 grid gap-8 lg:grid-cols-[auto_1fr_auto] lg:items-center">
             <div className="ld-logo grid size-28 place-items-center rounded-3xl border border-line bg-white p-3 shadow-[0_20px_40px_-25px_rgb(36_16_82/0.5)] sm:size-32">
-              <img src={`/bank-logos/${lender.logo}.png`} alt={`${lender.name} logo`} className="max-h-full max-w-full object-contain" />
+              <LenderLogo logo={lender.logo} name={lender.name} alt={`${lender.name} logo`} className="max-h-full max-w-full object-contain text-2xl" />
             </div>
             <div>
               <p className="ld-anim eyebrow">{lender.kind} · {kindLabel(lender.kind)}</p>
               <h1 className="ld-anim mt-3 text-3xl font-extrabold sm:text-4xl">{lender.name}</h1>
               <p className="ld-anim mt-3 max-w-2xl text-muted">{lender.about}</p>
             </div>
-            <Link to={`/search?type=${lender.products[0].type}`} className="ld-anim btn-primary">
+            <Link to={product ? `/search?type=${product.type}` : "/search"} className="ld-anim btn-primary">
               <Icon name="Search" size={18} /> Check my offer
             </Link>
           </div>
 
           <dl className="mt-8 grid grid-cols-2 gap-px overflow-hidden rounded-3xl border border-line bg-line lg:grid-cols-4">
             {[
-              ["Rates starting from", `${lender.lowestRate.toFixed(2)}% p.a.`],
+              ["Rates starting from", lender.lowestRate != null ? `${rateFrom(lender)} p.a.` : "—"],
               ["Loan types offered", `${lender.products.length} of 7`],
-              ["Max loan amount", `Up to ${formatShort(maxLoan)}`],
-              ["Processing fee", lender.fee],
+              ["Max loan amount", maxLoan ? `Up to ${formatShort(maxLoan)}` : "—"],
+              ["Processing fee", lender.fee ?? "—"],
             ].map(([k, v]) => (
               <div key={k} className="ld-anim bg-white p-5">
                 <dt className="text-sm text-muted">{k}</dt>
@@ -136,6 +154,7 @@ export default function LenderDetail() {
       </section>
 
       {/* Products */}
+      {product && (
       <section className="container-x mt-6">
         <h2 className="text-3xl font-bold">Loans from {lender.name}</h2>
         <div role="tablist" aria-label="Loan type" className="no-scrollbar mt-5 flex gap-2 overflow-x-auto pb-1">
@@ -157,8 +176,10 @@ export default function LenderDetail() {
           <ProductPanel key={product.type} lender={lender} product={product} />
         </div>
       </section>
+      )}
 
       {/* Rate table */}
+      {product && (
       <section className="container-x mt-9" data-reveal>
         <h2 className="text-2xl font-bold">Rate card</h2>
         <div className="mt-4 overflow-x-auto rounded-3xl border border-line bg-white">
@@ -186,6 +207,7 @@ export default function LenderDetail() {
         </div>
         <p className="mt-2 text-xs text-muted">*Indicative, at the starting rate. Final rate depends on {lender.name}’s assessment of your profile.</p>
       </section>
+      )}
 
       {/* Eligibility & documents */}
       <section className="container-x mt-9" data-reveal>
@@ -217,8 +239,8 @@ export default function LenderDetail() {
             {similar.map((l) => (
               <li key={l.id}>
                 <Link to={`/lenders/${l.id}`} className="flex items-center gap-3 rounded-2xl border border-line bg-white p-4 transition-colors hover:border-brand-300">
-                  <img src={`/bank-logos/${l.logo}.png`} alt="" loading="lazy" className="h-10 w-16 object-contain" />
-                  <span className="leading-tight"><span className="block font-semibold">{l.name}</span><span className="text-xs text-muted">from {l.lowestRate.toFixed(2)}%</span></span>
+                  <LenderLogo logo={l.logo} name={l.name} loading="lazy" className="h-10 w-16 object-contain" />
+                  <span className="leading-tight"><span className="block font-semibold">{l.name}</span><span className="text-xs text-muted">from {rateFrom(l)}</span></span>
                 </Link>
               </li>
             ))}

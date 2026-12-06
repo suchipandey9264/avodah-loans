@@ -21,6 +21,8 @@ export const CATEGORIES = [
   { icon: "HeartPulse", title: "Medical Loan", note: "Available now" },
 ];
 
+// I9: static homepage cards. Their rates, maximum amounts and processing times are placeholders that need verified,
+// business-provided figures before launch (deliberately not read from the CRM lender list in Phase 3.1).
 export const TOP_BANKS = [
   { logo: "sbi", name: "State Bank of India", type: "PSU Bank", rate: "7.10%", max: "₹5 Cr", process: "3–5 days", featured: true },
   { logo: "hdfs", name: "HDFC Bank", type: "Private Bank", rate: "7.40%", max: "₹10 Cr", process: "48 hrs" },

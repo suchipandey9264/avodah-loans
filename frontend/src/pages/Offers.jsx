@@ -1,15 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { EMPLOYMENT, LOAN_TYPES, empById, getOffers, loanById } from "../lib/loans";
+import { EMPLOYMENT, LOAN_TYPES, empById, loanById } from "../lib/loans";
 import { detailsSchema } from "../lib/schemas";
 import { api, getToken } from "../lib/api";
-import { emi as emiFn, formatINR, formatShort } from "../lib/emi";
+import { formatINR, formatShort } from "../lib/emi";
 import { useAuth } from "../lib/auth";
 import { addApplication, logCompare, logSearch, toggleSaved, useActivity } from "../lib/activity";
 import { gsap, useGSAP, MOTION_OK, prefersReducedMotion } from "../lib/motion";
 import Dialog from "../components/Dialog";
 import FilterSheet, { FilterPanel, applyFilters, filterCount, NO_FILTERS } from "../components/FilterSheet";
-import { Icon } from "../components/ui";
+import { Icon, LenderLogo } from "../components/ui";
 
 const SORTS = [
   { id: "rate", label: "Rate of interest" },
@@ -18,7 +18,7 @@ const SORTS = [
 ];
 
 /* ---------- Matching animation ---------- */
-function Matching({ count, logos, onDone }) {
+function Matching({ offers, onDone }) {
   const root = useRef(null);
   useGSAP(
     () => {
@@ -39,9 +39,9 @@ function Matching({ count, logos, onDone }) {
     <div ref={root} role="status" aria-live="polite" className="flex min-h-[70dvh] flex-col items-center justify-center px-4 py-12 text-center">
       <div className="relative size-60">
         <div className="match-orbit absolute inset-0 rounded-full border-2 border-dashed border-brand-200">
-          {logos.slice(0, 8).map((l, i) => {
+          {offers.slice(0, 8).map((o, i) => {
             const a = (i / 8) * Math.PI * 2;
-            return <img key={l} src={`/bank-logos/${l}.png`} alt="" className="absolute size-11 rounded-full border border-line bg-white object-contain p-1.5 shadow" style={{ left: `calc(50% + ${Math.cos(a) * 120}px - 22px)`, top: `calc(50% + ${Math.sin(a) * 120}px - 22px)` }} />;
+            return <LenderLogo key={o.id} logo={o.logo} name={o.name} className="absolute size-11 rounded-full border border-line bg-white object-contain p-1.5 shadow" style={{ left: `calc(50% + ${Math.cos(a) * 120}px - 22px)`, top: `calc(50% + ${Math.sin(a) * 120}px - 22px)` }} />;
           })}
         </div>
         <div className="match-core absolute inset-12 grid place-items-center rounded-full bg-brand-700 text-white shadow-[0_0_0_12px_rgb(70_32_141/0.12)]">
@@ -53,8 +53,8 @@ function Matching({ count, logos, onDone }) {
         <div className="match-bar h-full origin-left scale-x-0 rounded-full bg-gradient-to-r from-brand-600 to-flame-500" />
       </div>
       <ul className="mt-6 grid gap-2 text-left text-sm text-muted">
-        {[`Checking ${count} lenders`, "Matching your profile & pincode", "Calculating EMIs and eligibility"].map((s) => (
-          <li key={s} className="match-step flex items-center gap-2"><Icon name="CircleCheck" size={16} className="text-success" />{s}</li>
+        {[offers.length ? `Checking ${offers.length} lenders` : "Checking lenders", "Matching your profile & pincode", "Calculating EMIs and eligibility"].map((s, i) => (
+          <li key={i} className="match-step flex items-center gap-2"><Icon name="CircleCheck" size={16} className="text-success" />{s}</li>
         ))}
       </ul>
     </div>
@@ -86,7 +86,7 @@ function OfferCard({ o, best, saved, onSave, compared, onCompare, compareDisable
         {/* Lender */}
         <div className="flex items-start gap-3">
           <Link to={`/lenders/${o.id}`} tabIndex={-1} aria-hidden="true" className="grid h-12 w-16 shrink-0 place-items-center rounded-xl bg-white p-1.5 ring-1 ring-line">
-            <img src={`/bank-logos/${o.logo}.png`} alt="" loading="lazy" className="max-h-full max-w-full object-contain" />
+            <LenderLogo logo={o.logo} name={o.name} loading="lazy" className="max-h-full max-w-full object-contain" />
           </Link>
           <div className="min-w-0 leading-tight">
             <h3 className="font-sans text-base font-bold tracking-normal">
@@ -188,10 +188,21 @@ export default function Offers() {
   const listRef = useRef(null);
   const applying = useRef(false);
 
-  const all = useMemo(
-    () => (valid ? getOffers({ type: type.id, amount, tenure, annualIncome }, emiFn).map((o) => ({ ...o, tenureMonths: tenure * 12 })) : []),
-    [valid, type.id, amount, tenure, annualIncome]
-  );
+  // Offers from the API: the lenders CRM staff manage, priced on the server with the CRM's product rules (I1).
+  const [result, setResult] = useState({ offers: null, error: "" });
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (!valid) return;
+    let live = true;
+    setResult({ offers: null, error: "" });
+    api.offers({ type: type.id, amount, tenure, annualIncome }).then(
+      (r) => live && setResult({ offers: r.offers.map((o) => ({ ...o, fee: o.fee ?? "—", features: o.features ?? [] })), error: "" }),
+      (err) => live && setResult({ offers: null, error: err.message }),
+    );
+    return () => { live = false; };
+  }, [valid, type.id, amount, tenure, annualIncome, attempt]);
+  const all = result.offers ?? [];
+  const pending = !result.offers && !result.error;
   const minRate = Math.min(...all.map((o) => o.rate));
 
   const offers = useMemo(() => {
@@ -200,11 +211,11 @@ export default function Offers() {
     return [...list].sort(by[sort]);
   }, [all, filters, onlyEligible, sort]);
 
-  // Record the search for the dashboard once results are shown.
+  // Record the search for the dashboard once results are shown (never for a search that failed to load).
   useEffect(() => {
-    if (!valid || loading) return;
+    if (!valid || loading || !result.offers) return;
     logSearch({ query: location.search, type: type.id, emp, amount, tenure, income: annualIncome, pincode, count: all.length, bestRate: all.length ? minRate : null });
-  }, [valid, loading, location.search]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [valid, loading, location.search, result.offers]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!toast) return;
@@ -270,7 +281,20 @@ export default function Offers() {
     setCompareOpen(true);
   };
 
-  if (loading) return <Matching count={all.length} logos={all.map((o) => o.logo)} onDone={() => setLoading(false)} />;
+  if (result.error) {
+    return (
+      <section role="alert" className="container-x grid min-h-[60dvh] place-content-center py-16 text-center">
+        <h1 className="text-3xl font-bold">We couldn’t load offers right now</h1>
+        <p className="mt-2 text-muted">{result.error}</p>
+        <div className="mt-6 flex justify-center gap-3">
+          <Link to={editHref} className="btn-ghost border-line">Edit search</Link>
+          <button onClick={() => setAttempt((n) => n + 1)} className="btn-primary"><Icon name="RotateCcw" size={16} /> Try again</button>
+        </div>
+      </section>
+    );
+  }
+  // The matching animation plays once the offers have arrived (so it can show their logos).
+  if (loading || pending) return <Matching key={pending ? "wait" : "ready"} offers={all} onDone={pending ? undefined : () => setLoading(false)} />;
 
   return (
     <div className="min-h-dvh bg-paper pb-32">
@@ -361,6 +385,12 @@ export default function Offers() {
               />
             ))}
           </ul>
+        ) : !all.length ? (
+          <div className="mt-8 rounded-3xl border border-dashed border-brand-200 bg-white p-8 text-center">
+            <p className="font-display text-xl font-bold">No lender offers a {type.label.toLowerCase()} for these details</p>
+            <p className="mt-1 text-muted">Try a different amount or tenure.</p>
+            <Link to={editHref} className="btn-primary mt-5">Edit search</Link>
+          </div>
         ) : (
           <div className="mt-8 rounded-3xl border border-dashed border-brand-200 bg-white p-8 text-center">
             <p className="font-display text-xl font-bold">No offers match these filters</p>
@@ -380,7 +410,7 @@ export default function Offers() {
             <div className="flex items-center gap-2">
               {compared.map((o) => (
                 <button key={o.id} onClick={() => toggleCompare(o.id)} className="group relative" aria-label={`Remove ${o.name} from compare`}>
-                  <img src={`/bank-logos/${o.logo}.png`} alt="" className="h-11 w-16 rounded-lg border border-line bg-white object-contain p-1" />
+                  <LenderLogo logo={o.logo} name={o.name} className="h-11 w-16 rounded-lg border border-line bg-white object-contain p-1" />
                   <span className="absolute -top-1.5 -right-1.5 grid size-5 place-items-center rounded-full bg-ink text-white"><Icon name="X" size={12} /></span>
                 </button>
               ))}
@@ -405,7 +435,7 @@ export default function Offers() {
                 <th scope="col" className="w-40 pb-4 font-medium text-muted">Lender</th>
                 {compared.map((o) => (
                   <th key={o.id} scope="col" className="pb-4">
-                    <img src={`/bank-logos/${o.logo}.png`} alt="" className="h-10 w-20 object-contain" />
+                    <LenderLogo logo={o.logo} name={o.name} className="h-10 w-20 object-contain" />
                     <span className="mt-1 block font-semibold">{o.name}</span>
                   </th>
                 ))}

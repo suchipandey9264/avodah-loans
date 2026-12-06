@@ -8,13 +8,9 @@ import { CAPTCHA, NEEDS_CRM, NEEDS_CRM_API, captchaOn, makeCheck, ok, startStack
 import { NEEDS_BROWSER, launchBrowser, startSite } from "./site.js";
 
 const TODO = {
-  "INT-A01": "I1",
   "INT-B02": "INT-05",
   "INT-E01": "I2",
-  "INT-B17": "I5",
-  "INT-C01": "I1",
-  "INT-C02": "I1",
-  "INT-C04": "I1"
+  "INT-B17": "I5"
 };
 const OFFLINE = "captcha check needs Cloudflare's test service (TEST_CAPTCHA=off)";
 const SKIP_IF_OFFLINE = captchaOn ? {} : Object.fromEntries([].map((id) => [id, OFFLINE]));
@@ -102,7 +98,8 @@ async function openOffers(p, q = OFFERS) { await p.goto(SITE + q); await p.getBy
     await wait(path.startsWith("/offers") ? 3500 : 1500); p.off("request", h);
     map[path] = [...calls];
   }
-  const catalogue = ["/search?type=home&emp=salaried", OFFERS, "/lenders", "/lenders/sbi"].filter((k) => !map[k].some((c) => /lenders|offers|loan-types/.test(c)));
+  // The pages that show lenders or offers. (The search form shows only loan and employment types, which stay frontend constants.)
+  const catalogue = [OFFERS, "/lenders", "/lenders/sbi"].filter((k) => !map[k].some((c) => /lenders|offers|loan-types/.test(c)));
   await t("INT-A01", "Frontend ↔ API", "Which API each page calls on load (logged in)", "Catalogue pages read lenders/offers from the API", async () => {
     ok(!catalogue.length, `No catalogue API call on: ${catalogue.join(", ")} (pages use frontend/src/lib/loans.js). Map: ${JSON.stringify(map)}`);
   });
@@ -114,17 +111,21 @@ async function openOffers(p, q = OFFERS) { await p.goto(SITE + q); await p.getBy
     ok(auth?.startsWith("Bearer ") && map["/"].includes("GET /api/applications"), `auth header ${auth}; home calls ${map["/"]}`);
   });
   await t("INT-A03", "Frontend ↔ API", "Offers on screen vs GET /api/offers for the same search", "Same lenders, rates, EMIs and eligibility", async () => {
-    const ui = await p.evaluate(async () => { const m = await import("/src/lib/loans.js"); const e = await import("/src/lib/emi.js"); return m.getOffers({ type: "home", amount: 3500000, tenure: 20, annualIncome: 1800000 }, e.emi).map((o) => [o.id, o.rate, Math.round(o.emi), o.eligible]); });
+    // Phase 3.1: the page renders the API's offers, so compare what is shown on screen with the API.
+    await p.goto(SITE + OFFERS); await p.getByRole("heading", { level: 1, name: /Offers/ }).waitFor({ timeout: 20000 });
+    const ui = await p.locator("li.offer-card").evaluateAll((cards) => cards.map((c) => {
+      const stat = (label) => [...c.querySelectorAll("dt")].find((d) => d.textContent === label).nextElementSibling.textContent;
+      return [c.querySelector("h3 a").getAttribute("href").split("/").pop(), parseFloat(stat("ROI from")), Number(stat("Monthly EMI").replace(/\D/g, "")), c.textContent.includes("High approval chance")];
+    }));
     const api = (await wapi("GET", "/offers?type=home&amount=3500000&tenure=20&income=1800000")).json.offers.map((o) => [o.id, o.rate, Math.round(o.emi), o.eligible]);
     const key = (a) => JSON.stringify([...a].sort());
-    ok(key(ui) === key(api), `UI ${ui.length} offers vs API ${api.length}`); return `${ui.length} offers identical (demo data on both sides)`;
+    ok(ui.length && key(ui) === key(api), `UI ${ui.length} offers vs API ${api.length}`); return `${ui.length} offers on screen identical to the API`;
   });
-  await t("INT-A04", "Frontend ↔ API", "Loan types, employment types and lender catalogue: frontend copy vs API", "Identical", async () => {
-    const ui = await p.evaluate(async () => { const m = await import("/src/lib/loans.js"); return { types: m.LOAN_TYPES, emp: m.EMPLOYMENT, lenders: m.LENDERS.map((l) => ({ id: l.id, products: l.products.map((x) => [x.type, x.rate, x.maxAmount, x.maxTenure]) })) }; });
+  await t("INT-A04", "Frontend ↔ API", "Loan types and employment types: frontend copy vs API; lender catalogue only in the API", "Identical; no frontend lender copy", async () => {
+    const ui = await p.evaluate(async () => { const m = await import("/src/lib/loans.js"); return { types: m.LOAN_TYPES, emp: m.EMPLOYMENT, lenderCopy: "LENDERS" in m || "getOffers" in m }; });
     const types = (await wapi("GET", "/loan-types")).json, emp = (await wapi("GET", "/employment-types")).json;
-    const lenders = (await wapi("GET", "/lenders")).json.lenders.map((l) => ({ id: l.id, products: l.products.map((x) => [x.type, x.rate, x.maxAmount, x.maxTenure]) }));
-    ok(JSON.stringify(ui.types) === JSON.stringify(types) && JSON.stringify(ui.emp) === JSON.stringify(emp) && JSON.stringify(ui.lenders) === JSON.stringify(lenders), "differ");
-    return "Identical today — two separate copies (frontend/src/lib/loans.js and backend/src/data/loans.js + DB)";
+    ok(JSON.stringify(ui.types) === JSON.stringify(types) && JSON.stringify(ui.emp) === JSON.stringify(emp) && !ui.lenderCopy, `types/employment identical: ${JSON.stringify(ui.types) === JSON.stringify(types) && JSON.stringify(ui.emp) === JSON.stringify(emp)}; frontend lender copy present: ${ui.lenderCopy}`);
+    return "Loan and employment types identical; lenders come only from the API (Phase 3.1)";
   });
   await t("INT-A05", "Frontend ↔ API", "EMI calculator page vs POST /api/emi", "Same EMI", async () => {
     const r = (await wapi("POST", "/emi", { principal: 5000000, rate: 8.5, months: 240 })).json.emi;
@@ -310,9 +311,9 @@ let appRef, appId, custId;
   await t("INT-C02", "Lenders", "Staff deactivate Bank of India in the CRM", "Removed from website lists and offers; cannot be applied to", async () => {
     const r = await crm("PATCH", "/lenders/boi", { active: false }); ok(r.status < 300, `${r.status} ${r.text}`);
     const inApi = (await wapi("GET", "/lenders")).json.lenders.some((l) => l.id === "boi");
-    const p = await newPage(); await p.goto(SITE + "/lenders"); await wait(800); const inPage = await p.getByRole("heading", { name: "Bank of India" }).count();
+    const p = await newPage(); await p.goto(SITE + "/lenders"); await p.locator("li.lender-tile").first().waitFor(); const inPage = await p.getByRole("heading", { name: "Bank of India", exact: true }).count(); // not State/Central Bank of India
     await siteLogin(p, "9876500407", "Boi Tester", OFFERS); await p.getByRole("heading", { level: 1, name: /Offers/ }).waitFor({ timeout: 20000 });
-    const card = p.locator("li.offer-card", { hasText: "Bank of India" }).first(); let applied = false;
+    const card = p.locator("li.offer-card", { has: p.locator("a[href='/lenders/boi']") }).first(); let applied = false; // Bank of India's own card only
     if (await card.count()) { await card.getByRole("button", { name: "Apply Now" }).click(); applied = (await p.getByRole("heading", { name: "Application started!" }).waitFor({ timeout: 8000 }).then(() => true, () => false)); }
     await p.context().close();
     ok(!inApi && !inPage && !applied, `API lists BOI: ${inApi}; Lenders page lists BOI: ${!!inPage}; application to inactive BOI accepted: ${applied}`);
@@ -327,7 +328,7 @@ let appRef, appId, custId;
     const r = await crm("POST", "/lenders", { id: "testbank", name: "Test Bank", kind: "PVT Bank", tier: 3, products: [{ type: "home", rate: 8.1, maxAmount: 20000000, maxTenure: 30 }] });
     if (r.status >= 300) return { status: "Inconclusive", actual: `CRM refused the test lender: ${r.status} ${r.text.slice(0, 150)}` };
     const inApi = (await wapi("GET", "/lenders")).json.lenders.some((l) => l.id === "testbank" || l.name === "Test Bank");
-    const p = await newPage(); await p.goto(SITE + "/lenders"); await wait(800); const inPage = await p.getByRole("heading", { name: "Test Bank" }).count(); await p.context().close();
+    const p = await newPage(); await p.goto(SITE + "/lenders"); await p.locator("li.lender-tile").first().waitFor(); const inPage = await p.getByRole("heading", { name: "Test Bank" }).count(); await p.context().close();
     ok(inApi && inPage, `API: ${inApi}; Lenders page: ${!!inPage}`);
   });
 }
