@@ -96,7 +96,10 @@ async function openOffers(p, q = OFFERS) { await p.goto(SITE + q); await p.getBy
   const map = {};
   for (const path of pages) {
     const calls = new Set(); const h = (r) => { const u = new URL(r.url()); if (u.pathname.startsWith("/api/")) calls.add(`${r.method()} ${u.pathname}`); };
-    p.on("request", h); await p.goto(SITE + path); await wait(path.startsWith("/offers") ? 3500 : 1500); p.off("request", h);
+    p.on("request", h); await p.goto(SITE + path);
+    // Every logged-in page load ends with GET /api/applications: wait for it (the dev site sometimes takes >1.5 s), then as before.
+    for (let i = 0; i < 150 && !calls.has("GET /api/applications"); i++) await wait(100);
+    await wait(path.startsWith("/offers") ? 3500 : 1500); p.off("request", h);
     map[path] = [...calls];
   }
   const catalogue = ["/search?type=home&emp=salaried", OFFERS, "/lenders", "/lenders/sbi"].filter((k) => !map[k].some((c) => /lenders|offers|loan-types/.test(c)));
@@ -105,7 +108,9 @@ async function openOffers(p, q = OFFERS) { await p.goto(SITE + q); await p.getBy
   });
   await t("INT-A02", "Frontend ↔ API", "Every page load: session check + applications", "GET /api/auth/me and GET /api/applications with Bearer token", async () => {
     let auth = null; const h = (r) => { if (r.url().includes("/api/auth/me")) auth = r.headers().authorization; };
-    p.on("request", h); await p.goto(SITE + "/"); await wait(1200); p.off("request", h);
+    p.on("request", h); await p.goto(SITE + "/");
+    for (let i = 0; i < 150 && !auth; i++) await wait(100); // wait for the session check, not a fixed 1.2 s
+    p.off("request", h);
     ok(auth?.startsWith("Bearer ") && map["/"].includes("GET /api/applications"), `auth header ${auth}; home calls ${map["/"]}`);
   });
   await t("INT-A03", "Frontend ↔ API", "Offers on screen vs GET /api/offers for the same search", "Same lenders, rates, EMIs and eligibility", async () => {
@@ -332,7 +337,8 @@ let appRef, appId, custId;
   await t("INT-D03", "Auth & session", "Session expires (expires_at in the past) while the site is open", "Next load logs the customer out cleanly", async () => {
     const p = await newPage(); await siteLogin(p, "9876500408", "Expiry Test");
     const token = await p.evaluate(() => localStorage.getItem("avodah.token")); await sql(`update sessions set expires_at = now() - interval '1 minute' where token_hash = '${sha(token)}'`);
-    await p.goto(SITE + "/"); await wait(1500);
+    await p.goto(SITE + "/");
+    await p.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Login" }).waitFor({ timeout: 15000 }).catch(() => {}); // logged out, not a fixed 1.5 s
     const login = await p.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Login" }).count(); const t2 = await p.evaluate(() => localStorage.getItem("avodah.token")); await p.context().close();
     ok(login && !t2, `navbar Login: ${!!login}; token left: ${!!t2}`);
   });

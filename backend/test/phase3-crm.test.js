@@ -100,8 +100,11 @@ else {
           await setWebsite({ phone: "+91 22 4000 1234", email: "help@example.com", city: "Pune, Maharashtra", supportHours: "Mon–Fri, 10am–6pm" });
           await p.goto(site.url + "/support");
           await p.locator("footer").getByText("help@example.com").waitFor();
+          // The Support page renders after the footer and picks up the settings a moment later: wait for its own link.
+          await p.locator("main a[href='tel:+912240001234']").first().waitFor({ timeout: 10000 }).catch(() => {});
           assert.equal(await p.locator("main a[href^='tel:']").first().getAttribute("href"), "tel:+912240001234");
           assert.match(await p.locator("footer").textContent(), /\+91 22 4000 1234.*help@example\.com.*Pune, Maharashtra/s);
+          await p.getByText("Mon–Fri, 10am–6pm").first().waitFor({ timeout: 10000 }).catch(() => {});
           assert.ok(await p.getByText("Mon–Fri, 10am–6pm").count(), "support hours not shown");
           await stack.sql("delete from app_settings where key = 'website'");
           await p.reload(); await p.locator("footer").getByText("info@compareprojects.in").waitFor();
