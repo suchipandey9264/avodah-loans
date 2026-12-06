@@ -3,7 +3,7 @@ import { Router } from "express";
 import { DOCUMENTS, ELIGIBILITY, EMPLOYMENT, LENDER_KINDS, LOAN_TYPES, getOffers } from "../data/loans.js";
 import { emi } from "../lib/emi.js";
 import { HttpError } from "../lib/http.js";
-import { emiBody, offersQuery, parse } from "../lib/validate.js";
+import { EMAIL_RE, emiBody, offersQuery, parse } from "../lib/validate.js";
 import { lenders } from "../db/schema.js";
 import { db } from "../lib/db.js";
 
@@ -44,6 +44,31 @@ r.get("/lenders/:id", async (req, res) => {
     eligibility: ELIGIBILITY,
     documents: DOCUMENTS,
   });
+});
+
+// CRM Settings → Website (the CRM-owned app_settings row "website"): only these public fields are ever returned; the
+// "general" row (notification email, lead policy) is never read here (I4). Values that don't look right are dropped,
+// so the site keeps its built-in value for them.
+const SITE_FIELDS = {
+  phone: (v) => /^\+?[0-9][0-9 ()-]{7,19}$/.test(v),
+  email: (v) => v.length <= 254 && EMAIL_RE.test(v),
+  city: (v) => v.length <= 100,
+  supportHours: (v) => v.length <= 100,
+};
+
+/** GET /api/site-settings — public contact details; null = use the site's built-in value. */
+r.get("/site-settings", async (_req, res) => {
+  let value = {};
+  try {
+    const { rows } = await db.execute(sql`select value from app_settings where key = 'website'`);
+    value = rows[0]?.value ?? {};
+  } catch (err) {
+    if ((err.cause?.code ?? err.code) !== "42P01") throw err; // no CRM settings table yet: built-in values
+  }
+  res.json(Object.fromEntries(Object.entries(SITE_FIELDS).map(([k, ok]) => {
+    const v = typeof value[k] === "string" ? value[k].trim() : "";
+    return [k, v && ok(v) ? v : null];
+  })));
 });
 
 /** GET /api/offers?type=home&amount=3500000&tenure=20&income=1200000 */

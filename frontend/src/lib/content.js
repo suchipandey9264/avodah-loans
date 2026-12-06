@@ -1,4 +1,6 @@
 // Content adapted from github.com/Avodah-Khen/AvodahLoans (frontend/src)
+import { useEffect, useState } from "react";
+import { api } from "./api";
 
 export const NAV_LINKS = [
   { label: "Loans", id: "loans" },
@@ -76,9 +78,25 @@ export const CALCULATORS = [
   { group: "Investment", items: ["Fixed deposit", "Post office FD", "GST calculator", "NPS calculator"] },
 ];
 
-// Placeholder contact details carried over from the reference repo — replace before launch.
+// Built-in contact details: placeholders from the reference repo, shown until staff set real ones in CRM Settings → Website.
 export const CONTACT = {
   phone: "+91 99999 99999",
   email: "info@compareprojects.in",
   city: "Mumbai, Maharashtra",
+  supportHours: "Mon–Sat, 9am–7pm",
 };
+/** `tel:` link for a displayed number ("+91 22 4000-1234" → "tel:+912240001234"). */
+export const telHref = (phone) => `tel:${phone.replace(/[^+\d]/g, "")}`;
+
+let siteSettings; // fetched once per page load, shared by every component
+/** CONTACT with the values staff set in CRM Settings → Website (I4); the built-in values until then, or if it fails. */
+export function useContact() {
+  const [contact, setContact] = useState(CONTACT);
+  useEffect(() => {
+    siteSettings ??= api.siteSettings().catch(() => ({}));
+    let live = true;
+    siteSettings.then((s) => live && setContact({ ...CONTACT, ...Object.fromEntries(Object.entries(s).filter(([k, v]) => k in CONTACT && v)) }));
+    return () => { live = false; };
+  }, []);
+  return contact;
+}

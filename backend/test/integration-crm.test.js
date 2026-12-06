@@ -14,8 +14,7 @@ const TODO = {
   "INT-B17": "I5",
   "INT-C01": "I1",
   "INT-C02": "I1",
-  "INT-C04": "I1",
-  "INT-F01": "I4"
+  "INT-C04": "I1"
 };
 const OFFLINE = "captcha check needs Cloudflare's test service (TEST_CAPTCHA=off)";
 const SKIP_IF_OFFLINE = captchaOn ? {} : Object.fromEntries([].map((id) => [id, OFFLINE]));

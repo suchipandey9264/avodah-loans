@@ -68,6 +68,7 @@ export const api = {
   lenders: (query) => request("/lenders", { query }),
   lender: (id) => request(`/lenders/${encodeURIComponent(id)}`),
   offers: ({ type, amount, tenure, annualIncome }) => request("/offers", { query: { type, amount, tenure, income: annualIncome } }),
+  siteSettings: () => request("/site-settings"),
   emi: (principal, rate, months) => request("/emi", { method: "POST", body: { principal, rate, months } }),
 
   // Auth
