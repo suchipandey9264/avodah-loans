@@ -7,7 +7,7 @@ backend/    Node + Express + PostgreSQL (Drizzle ORM) API: lenders, offer matchi
 
 ```bash
 npm run install:all   # installs both
-npm --prefix backend run seed   # FRESH database only: loads the sample lender catalogue (tables must already exist). Re-running overwrites lender rates/products edited in the CRM.
+npm --prefix backend run seed   # loads the sample lender catalogue (tables must already exist). Insert-only: adds missing lenders, never changes lenders edited in the CRM.
 npm run dev:backend   # API on http://localhost:4000   (terminal 1) — no SMS provider yet: set OTP_DEMO=true in backend/.env to log in locally
 npm run dev:frontend  # site on http://localhost:5173  (terminal 2) — /api is proxied to the backend
 npm run build         # builds frontend/dist
