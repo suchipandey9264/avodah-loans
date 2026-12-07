@@ -101,6 +101,11 @@ export const activityPut = z.object({
   profile: profilePatch.optional(),
 });
 
+// Browser activity folded into the account at login (same list rules as above; no profile).
+export const activityMerge = activityPut.omit({ profile: true });
+// Which search (its query) or saved offer (its key) to remove.
+export const activityKey = z.object({ key: z.string({ error: "Missing key" }).min(1, "Missing key").max(1000, "Key is too long") });
+
 /* ---------- public tools ---------- */
 export const offersQuery = z.object({
   type: loanType,

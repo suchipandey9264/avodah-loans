@@ -89,7 +89,7 @@ export default function Login() {
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
-  const [whatsapp, setWhatsapp] = useState(true);
+  const [whatsapp, setWhatsapp] = useState(false); // consent only when the customer ticks it (F9)
   const [otp, setOtp] = useState("");
   const [errors, setErrors] = useState({});
   const [busy, setBusy] = useState(false);
@@ -173,7 +173,11 @@ export default function Login() {
         ? await api.verifyOtp(contact, otp, name.trim())
         : { id: contact.phone ?? contact.email, name: name.trim(), ...contact, demo: true };
       login(u);
-      if (method === "phone") updateProfile({ whatsapp });
+      // Only an explicit tick records consent; unticked records nothing (an existing "No" is never overwritten).
+      if (method === "phone" && whatsapp) {
+        if (mode === "api") api.updateProfile({ whatsappPref: "Yes" }).then(({ profile }) => updateProfile(profile), () => {}); // can be set later in Personal details
+        else updateProfile({ whatsappPref: "Yes" });
+      }
       navigate(next, { replace: true });
     } catch (err) {
       setBusy(false);

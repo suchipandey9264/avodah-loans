@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { contactLabel, useAuth } from "../lib/auth";
 import { api, getToken } from "../lib/api";
-import { clearActivity, removeSearch, toggleSaved, updateProfile, useActivity } from "../lib/activity";
+import { clearActivity, reloadActivity, removeSearch, toggleSaved, updateProfile, useActivity } from "../lib/activity";
 import { EMPLOYMENT, LOAN_TYPES, empById, loanById, useLenders } from "../lib/loans";
 import { formatINR, formatShort } from "../lib/emi";
 import { emailSchema, panSchema, phoneSchema, pincodeSchema } from "../lib/schemas";
@@ -840,6 +840,13 @@ export default function Dashboard() {
           </nav>
 
           <div className="min-w-0">
+            {a.status === "loading" && <p role="status" className="mb-4 rounded-xl bg-brand-50 px-3 py-2 text-sm text-brand-800 ring-1 ring-brand-100">Loading your activity…</p>}
+            {a.status === "error" && (
+              <p role="alert" className="mb-4 flex flex-wrap items-center gap-2 rounded-xl bg-red-50 px-3 py-2 text-sm text-red-800 ring-1 ring-red-200">
+                <Icon name="TriangleAlert" size={16} className="shrink-0" /> We couldn’t load your searches and saved offers: {a.error}
+                <button onClick={reloadActivity} className="ml-auto inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-white px-3 font-semibold text-red-700 ring-1 ring-red-200"><Icon name="RotateCcw" size={14} /> Try again</button>
+              </p>
+            )}
             {tab === "overview" && (
               <div className="grid gap-5">
                 {/* Next best step — changes with what the user has done so far */}
@@ -1158,7 +1165,8 @@ export default function Dashboard() {
                     ) : (
                       <Text label="Email" name="email" type="email" defaultValue={p.email} autoComplete="email" />
                     )}
-                    <Select label="Get updates on WhatsApp" name="whatsappPref" defaultValue={p.whatsappPref ?? (p.whatsapp === false ? "No" : "Yes")} options={["Yes", "No"]} />
+                    {/* No preference shows "Select": WhatsApp consent is saved only when the customer picks Yes or No (F9). */}
+                    <Select label="Get updates on WhatsApp" name="whatsappPref" defaultValue={p.whatsappPref ?? ""} options={["Yes", "No"]} />
                   </Fieldset>
 
                   <Fieldset icon="House" title="Where you live" sub="Lenders serve specific cities and pincodes.">
@@ -1179,7 +1187,7 @@ export default function Dashboard() {
 
                 <div className="dash-anim rounded-2xl border border-red-200 bg-white p-5">
                   <h3 className="font-bold">Privacy</h3>
-                  <p className="mt-1 text-sm text-muted">Clear your searches, saved offers and activity from this device. Applications already submitted to lenders aren’t affected.</p>
+                  <p className="mt-1 text-sm text-muted">Clear your searches, saved offers, comparisons and request history from your account on all devices. Applications, personal details and documents aren’t affected.</p>
                   {confirmClear ? (
                     <div className="mt-4 flex flex-wrap items-center gap-2">
                       <span className="text-sm font-medium">Clear all activity?</span>

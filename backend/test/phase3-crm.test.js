@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
-import { NEEDS_CRM, startStack, wait, within } from "./harness.js";
+import { CAPTCHA, NEEDS_CRM, startStack, wait, within } from "./harness.js";
 import { NEEDS_BROWSER, launchBrowser, startSite } from "./site.js";
 
 const BACKEND = fileURLToPath(new URL("..", import.meta.url));
@@ -86,6 +86,120 @@ else {
         child.kill();
         await within(server.stop());
         await within(db.close());
+      }
+    });
+
+    /* ---------- 3.2: account activity on the server (I2) — API ---------- */
+    const call = (method, path, body, token) =>
+      fetch(stack.apiUrl + path, { method, headers: { ...(body && { "Content-Type": "application/json" }), ...(token && { Authorization: `Bearer ${token}` }) }, body: body && JSON.stringify(body) })
+        .then(async (r) => ({ status: r.status, json: await r.json().catch(() => null) }));
+    const tokenFor = async (phone) => (await call("POST", "/auth/verify", { phone, otp: "000000", name: "Activity Test" })).json.token;
+    const activity = async (token) => (await call("GET", "/me/activity", null, token)).json;
+    const search = (q, extra = {}) => ({ query: `?q=${q}`, type: "home", income: 1800000, pincode: "400001", ...extra });
+
+    await test("I2: re-running a search or re-saving an offer keeps one entry; lists keep the newest 30 searches / 20 comparisons", async () => {
+      await stack.restartApi();
+      const t = await tokenFor("9300000201");
+      for (let i = 0; i < 33; i++) await call("POST", "/me/activity/searches", search(i % 31), t);
+      for (let i = 0; i < 22; i++) await call("POST", "/me/activity/compares", { names: [`L${i}`, "M"], type: "home" }, t);
+      const first = await call("POST", "/me/activity/saved", { key: "home:sbi", name: "SBI" }, t);
+      assert.equal(first.status, 201);
+      assert.equal(typeof first.json.ts, "number"); // the item, as before…
+      assert.equal(first.json.list.length, 1); // …plus the updated list
+      await call("POST", "/me/activity/saved", { key: "home:sbi", name: "SBI" }, t);
+      const a = await activity(t);
+      assert.equal(a.searches.length, 30);
+      assert.equal(new Set(a.searches.map((x) => x.query)).size, 30, "duplicate searches");
+      assert.equal(a.searches[0].query, "?q=1", "the newest search is first");
+      assert.equal(a.compares.length, 20);
+      assert.equal(a.saved.length, 1);
+    });
+
+    await test("I2: merging the same browser activity twice (a lost answer, retried) adds nothing the second time", async () => {
+      const t = await tokenFor("9300000202");
+      const ts = Date.now();
+      const guest = { searches: [search("g1", { ts }), search("g2", { ts: ts - 1 })], saved: [{ key: "home:hdfc", name: "HDFC", ts }], compares: [{ names: ["A", "B"], type: "home", ts }], callbacks: [{ name: "Guest", ts }] };
+      const once = await call("POST", "/me/activity/merge", guest, t);
+      const twice = await call("POST", "/me/activity/merge", guest, t);
+      assert.equal(once.status, 200);
+      assert.deepEqual(twice.json, once.json);
+      assert.deepEqual([once.json.searches.length, once.json.saved.length, once.json.compares.length, once.json.callbacks.length], [2, 1, 1, 1]);
+    });
+
+    await test("I2: a customer can't read, remove from, clear or merge into another customer's activity", async () => {
+      const a = await tokenFor("9300000203");
+      const b = await tokenFor("9300000204");
+      await call("POST", "/me/activity/saved", { key: "home:sbi", name: "SBI" }, a);
+      await call("POST", "/me/activity/searches", search("a"), a);
+      assert.equal((await activity(b)).saved.length, 0, "B sees A's saved offers");
+      await call("DELETE", "/me/activity/saved?key=home%3Asbi", null, b);
+      await call("DELETE", "/me/activity", null, b);
+      await call("POST", "/me/activity/merge", { saved: [{ key: "home:axis", name: "Axis", ts: Date.now() }] }, b);
+      const mine = await activity(a);
+      assert.deepEqual([mine.saved.map((x) => x.key), mine.searches.length], [["home:sbi"], 1]);
+      assert.equal((await call("GET", "/me/activity", null, "not-a-token")).status, 401);
+    });
+
+    await test("I2: Clear activity empties only the five activity lists — applications, profile and leads stay", async () => {
+      const t = await tokenFor("9300000205");
+      await call("POST", "/me/activity/searches", search("c"), t);
+      await call("POST", "/me/activity/saved", { key: "home:sbi", name: "SBI" }, t);
+      await call("POST", "/me/activity/compares", { names: ["A", "B"], type: "home" }, t);
+      await call("PATCH", "/me/profile", { city: "Pune" }, t);
+      assert.equal((await call("POST", "/applications", { id: "hdfc", type: "home", loanAmount: 3500000, tenureMonths: 240, emp: "salaried", pincode: "400001" }, t)).status, 201);
+      assert.equal((await call("POST", "/leads/callback", { captchaToken: CAPTCHA, name: "Clear Test", phone: "9300000205" }, t)).status, 201);
+      const cleared = await call("DELETE", "/me/activity", null, t);
+      assert.equal(cleared.status, 200);
+      const a = await activity(t);
+      for (const k of ["searches", "saved", "compares", "credit", "callbacks"]) assert.deepEqual(a[k], [], k);
+      assert.equal(a.applications.length, 1, "application removed");
+      assert.equal(a.profile.city, "Pune", "profile changed");
+      const [{ n }] = await stack.sql("select count(*)::int as n from leads where phone = '9300000205'");
+      assert.equal(n, 1, "lead removed");
+    });
+
+    // Requests sent at the same moment, 20 times each. (The throwaway database runs one statement at a time, so these
+    // catch read-then-write races in the application code; true parallel transactions rely on PostgreSQL's row locks.)
+    await test("I2 concurrency: merge + add at the same moment keeps both", async () => {
+      await stack.restartApi();
+      const t = await tokenFor("9300000210");
+      for (let i = 0; i < 20; i++) {
+        await call("DELETE", "/me/activity", null, t);
+        await Promise.all([call("POST", "/me/activity/merge", { searches: [search(`g${i}`, { ts: Date.now() })] }, t), call("POST", "/me/activity/searches", search(`s${i}`), t)]);
+        const q = (await activity(t)).searches.map((x) => x.query);
+        assert.ok(q.includes(`?q=g${i}`) && q.includes(`?q=s${i}`) && q.length === 2, `run ${i}: ${q}`);
+      }
+    });
+    await test("I2 concurrency: merge + delete at the same moment — the deleted item goes, everything else stays", async () => {
+      await stack.restartApi();
+      const t = await tokenFor("9300000211");
+      for (let i = 0; i < 20; i++) {
+        await call("DELETE", "/me/activity", null, t);
+        await call("POST", "/me/activity/saved", { key: "home:x", name: "X" }, t);
+        await call("POST", "/me/activity/saved", { key: "home:y", name: "Y" }, t);
+        await Promise.all([call("POST", "/me/activity/merge", { saved: [{ key: "home:z", name: "Z", ts: Date.now() }] }, t), call("DELETE", "/me/activity/saved?key=home%3Ax", null, t)]);
+        const keys = (await activity(t)).saved.map((x) => x.key).sort();
+        assert.deepEqual(keys, ["home:y", "home:z"], `run ${i}`);
+      }
+    });
+    await test("I2 concurrency: clear + add at the same moment — never a mix of old and new", async () => {
+      await stack.restartApi();
+      const t = await tokenFor("9300000212");
+      for (let i = 0; i < 20; i++) {
+        await call("POST", "/me/activity/searches", search(`old${i}a`), t);
+        await call("POST", "/me/activity/searches", search(`old${i}b`), t);
+        await Promise.all([call("DELETE", "/me/activity", null, t), call("POST", "/me/activity/searches", search(`new${i}`), t)]);
+        const q = (await activity(t)).searches.map((x) => x.query);
+        assert.ok(q.length === 0 || (q.length === 1 && q[0] === `?q=new${i}`), `run ${i}: ${q}`);
+      }
+    });
+    await test("I2 concurrency: two devices adding at the same moment both keep their item", async () => {
+      await stack.restartApi();
+      const t = await tokenFor("9300000213");
+      for (let i = 0; i < 20; i++) {
+        await call("DELETE", "/me/activity", null, t);
+        await Promise.all([call("POST", "/me/activity/saved", { key: `home:a${i}`, name: "A" }, t), call("POST", "/me/activity/saved", { key: `home:b${i}`, name: "B" }, t)]);
+        assert.deepEqual((await activity(t)).saved.map((x) => x.key).sort(), [`home:a${i}`, `home:b${i}`], `run ${i}`);
       }
     });
 
@@ -226,6 +340,192 @@ else {
           await p.getByRole("button", { name: "Save employment details" }).click(); await p.getByText("Employment details saved").waitFor();
           const [{ e }] = await stack.sql("select profile->'employment' as e from users where phone = '9300000101'");
           assert.deepEqual([e.salaryBank, e.designation, e.company], ["Old Co-operative Bank", "Analyst", "Infosys"]);
+          await p.context().close();
+        });
+
+        /* ---------- 3.2: account activity on the server (I2, F9, SEC-07) — browser ---------- */
+        const siteLogin = async (p, phone, { next = "/dashboard", whatsapp = false } = {}) => {
+          await p.goto(`${site.url}/login?next=${encodeURIComponent(next)}`);
+          await p.fill("#l-name", "Activity Person"); await p.fill("#l-contact", phone);
+          if (whatsapp) await p.getByLabel(/Send loan updates on WhatsApp/).check();
+          await p.getByRole("button", { name: /Send OTP/ }).click(); await p.getByRole("button", { name: "Fill it" }).click();
+          await p.getByRole("button", { name: /Verify & continue/ }).click(); await p.waitForURL((u) => !u.pathname.startsWith("/login"));
+        };
+        const storage = (p) => p.evaluate(() => Object.fromEntries(Object.keys(localStorage).map((k) => [k, localStorage.getItem(k)])));
+        const serverLists = async (phone) => (await stack.sql(`select a.searches, a.saved, a.compares, a.callbacks from activities a join users u on u.id = a.user_id where u.phone = '${phone}'`))[0] ?? { searches: [], saved: [], compares: [], callbacks: [] };
+        const profileOf = async (phone) => (await stack.sql(`select profile from users where phone = '${phone}'`))[0]?.profile ?? {};
+        const until = async (fn, ms = 10000) => { for (const end = Date.now() + ms; Date.now() < end; await wait(150)) if (await fn()) return true; return false; };
+        const saveFirstOffer = async (p) => {
+          const card = p.locator("li.offer-card").first();
+          const name = (await card.locator("h3").textContent()).trim();
+          await card.getByRole("button", { name: /^Save .* offer$/ }).click();
+          return name;
+        };
+
+        await test("I2: a search, a saved offer and a comparison made on one browser appear on another after login", async () => {
+          await stack.restartApi();
+          const a = await newPage();
+          await siteLogin(a, "9300000301", { next: HOME }); await offersReady(a);
+          const lender = await saveFirstOffer(a);
+          for (const box of await a.getByRole("checkbox", { name: "Add to compare" }).all().then((x) => x.slice(0, 2))) await box.check();
+          await a.getByRole("button", { name: /^Compare \(2\)/ }).click();
+          assert.ok(await until(async () => { const l = await serverLists("9300000301"); return l.searches.length === 1 && l.saved.length === 1 && l.compares.length === 1; }), "not saved on the server");
+          assert.equal(Object.keys(await storage(a)).filter((k) => k.startsWith("avodah.activity.")).length, 0, "logged-in activity written to browser storage");
+          const b = await newPage();
+          await siteLogin(b, "9300000301", { next: "/dashboard?tab=saved" });
+          await b.getByText(lender).first().waitFor();
+          await b.goto(site.url + "/dashboard?tab=searches"); await b.getByText(/34 offers|offers · best/).first().waitFor();
+          assert.deepEqual([...a.errors, ...b.errors], []);
+          await a.context().close(); await b.context().close();
+        });
+
+        await test("I2: guest activity is merged once at login — a lost answer is retried without duplicates", async () => {
+          await stack.restartApi();
+          const g = await newPage();
+          await g.goto(site.url + HOME); await offersReady(g);
+          await saveFirstOffer(g);
+          const guest = JSON.parse((await storage(g))["avodah.activity.guest"]);
+          assert.deepEqual([guest.searches.length, guest.saved.length], [1, 1]);
+          let merges = 0;
+          await g.route("**/api/me/activity/merge", async (r) => { merges++; if (merges === 1) { await r.fetch(); return r.fulfill({ status: 504, body: "" }); } return r.continue(); });
+          await siteLogin(g, "9300000302");
+          assert.ok(await until(() => merges === 1));
+          assert.ok((await storage(g))["avodah.activity.guest"], "guest copy removed although the answer was lost");
+          await g.reload(); // the merge runs again: the server matches items by identity
+          assert.ok(await until(async () => !(await storage(g))["avodah.activity.guest"]), "guest copy not removed after a confirmed merge");
+          let l = await serverLists("9300000302");
+          assert.deepEqual([l.searches.length, l.saved.length], [1, 1]);
+          await g.goto(site.url + "/dashboard?tab=profile"); await g.getByRole("button", { name: /Log out/ }).first().click(); await wait(500);
+          await siteLogin(g, "9300000302"); await wait(1000);
+          l = await serverLists("9300000302");
+          assert.deepEqual([l.searches.length, l.saved.length], [1, 1], "logging in again duplicated the activity");
+          await g.context().close();
+        });
+
+        await test("I2 / 30-day window: own old copy merged at login; others kept during the window and purged after it", async () => {
+          await stack.restartApi();
+          const p = await newPage();
+          await p.goto(site.url + "/");
+          assert.ok(Number((await storage(p))["avodah.legacyMigrationStart"]) > 0, "the window was not started");
+          await p.evaluate(() => {
+            localStorage.setItem("avodah.legacyMigrationStart", String(Date.now() - 5 * 864e5)); // day 5
+            localStorage.setItem("avodah.activity.9300000303", JSON.stringify({ searches: [{ query: "?q=legacy-own", ts: Date.now() }] }));
+            localStorage.setItem("avodah.activity.9300000998", JSON.stringify({ searches: [{ query: "?q=legacy-other", income: 1800000, ts: Date.now() }] }));
+          });
+          await siteLogin(p, "9300000303");
+          assert.ok(await until(async () => !(await storage(p))["avodah.activity.9300000303"]), "own old copy not removed");
+          assert.ok((await storage(p))["avodah.activity.9300000998"], "another customer's old copy deleted during the window");
+          assert.deepEqual((await serverLists("9300000303")).searches.map((x) => x.query), ["?q=legacy-own"]);
+          await p.context().close();
+
+          const q = await newPage(); // a guest, after the window
+          await q.goto(site.url + "/");
+          await q.evaluate(() => {
+            const set = (k, v) => localStorage.setItem(k, v);
+            set("avodah.legacyMigrationStart", String(Date.now() - 31 * 864e5)); // day 31
+            set("avodah.activity.9300000998", JSON.stringify({ searches: [{ query: "?q=legacy-other", ts: 1 }] }));
+            set("avodah.activity.someone@example.com", JSON.stringify({ saved: [{ key: "home:sbi", ts: 1 }] }));
+            set("avodah.activity.guest", JSON.stringify({ searches: [{ query: "?q=guest-kept", ts: 1 }] }));
+            set("avodah.activity.demo", JSON.stringify({ searches: [] }));
+            set("avodah.activity.notes", "not an old copy");
+            set("avodah.chunkReload", "1");
+          });
+          await q.reload(); await q.getByRole("heading", { level: 1 }).first().waitFor();
+          const left = await storage(q);
+          assert.ok(!left["avodah.activity.9300000998"] && !left["avodah.activity.someone@example.com"], "old copies not purged after 30 days");
+          for (const k of ["avodah.activity.guest", "avodah.activity.demo", "avodah.activity.notes", "avodah.chunkReload", "avodah.legacyMigrationStart"]) assert.ok(left[k], `${k} was removed`);
+          assert.deepEqual((await serverLists("9300000303")).searches.map((x) => x.query), ["?q=legacy-own"], "server data changed by the purge");
+          await q.context().close();
+        });
+
+        await test("SEC-07: logout leaves none of the customer's data in browser storage, and keeps guest activity", async () => {
+          const p = await newPage();
+          await siteLogin(p, "9300000304", { next: HOME }); await offersReady(p);
+          await p.goto(site.url + "/dashboard?tab=profile"); await p.getByRole("button", { name: /Log out/ }).first().waitFor();
+          // Written after the last page load (a logged-in page load would merge the guest copy): logout alone is tested.
+          await p.evaluate(() => {
+            localStorage.setItem("avodah.activity.9300000304", JSON.stringify({ searches: [{ query: "?q=own-old", income: 1800000, ts: Date.now() }] }));
+            localStorage.setItem("avodah.activity.guest", JSON.stringify({ searches: [{ query: "?q=guest", ts: 1 }] })); // e.g. a merge that failed
+          });
+          await p.getByRole("button", { name: /Log out/ }).first().click();
+          await p.waitForFunction(() => !localStorage.getItem("avodah.session"));
+          const left = await storage(p);
+          assert.ok(!Object.entries(left).some(([k, v]) => /9300000304/.test(k + v)), `phone left in: ${Object.keys(left)}`);
+          assert.ok(!left["avodah.token"] && !left["avodah.session"]);
+          assert.equal(left["avodah.activity.guest"], JSON.stringify({ searches: [{ query: "?q=guest", ts: 1 }] }), "guest activity changed");
+          await p.context().close();
+        });
+
+        await test("F9: WhatsApp consent is saved only from an explicit choice; an existing No is never overwritten", async () => {
+          await stack.restartApi();
+          const p = await newPage();
+          await siteLogin(p, "9300000305"); await wait(1500); // unticked
+          assert.equal("whatsappPref" in await profileOf("9300000305"), false, "consent saved from an unticked box");
+          await p.goto(site.url + "/dashboard?tab=profile"); await p.locator("input[name=city]").waitFor();
+          assert.equal(await p.getByLabel("Get updates on WhatsApp").inputValue(), "", "dropdown pre-set without a choice");
+          await p.fill("input[name=city]", "Pune"); await p.getByRole("button", { name: "Save personal details" }).click(); await p.getByText("Personal details saved").waitFor();
+          let profile = await profileOf("9300000305");
+          assert.deepEqual([profile.city, "whatsappPref" in profile], ["Pune", false], "saving another field recorded consent");
+          for (const choice of ["No", "Yes"]) {
+            await p.getByText("Personal details saved").waitFor({ state: "hidden" });
+            await p.getByLabel("Get updates on WhatsApp").selectOption(choice); await p.getByRole("button", { name: "Save personal details" }).click(); await p.getByText("Personal details saved").waitFor();
+            assert.equal((await profileOf("9300000305")).whatsappPref, choice);
+          }
+          await p.context().close();
+
+          const q = await newPage();
+          await siteLogin(q, "9300000306", { whatsapp: true });
+          assert.ok(await until(async () => (await profileOf("9300000306")).whatsappPref === "Yes"), "an explicit tick was not saved");
+          await q.context().close();
+
+          await tokenFor("9300000307");
+          await stack.sql(`update users set profile = profile || '{"whatsappPref":"No"}' where phone = '9300000307'`);
+          const r = await newPage();
+          await siteLogin(r, "9300000307"); await wait(1500);
+          assert.equal((await profileOf("9300000307")).whatsappPref, "No", "an existing No was overwritten");
+          await r.context().close();
+        });
+
+        await test("I2: a callback requested while logged in shows once on the dashboard", async () => {
+          await stack.restartApi();
+          const p = await newPage();
+          await siteLogin(p, "9300000308", { next: "/support" });
+          for (let i = 0; i < 40; i++) { await p.mouse.wheel(0, 600); await wait(40); }
+          const f = p.locator("main form").last();
+          await f.locator("input[name=name]").fill("Once Only"); await f.locator("input[name=phone]").fill("9300000308");
+          await f.getByRole("button", { name: /Call me back/ }).click(); await p.getByText(/will call you shortly/).waitFor({ timeout: 20000 });
+          await wait(1000);
+          assert.equal((await serverLists("9300000308")).callbacks.length, 1);
+          await p.goto(site.url + "/dashboard?tab=requests"); await p.getByText("Callback for Once Only").first().waitFor(); await wait(1000);
+          assert.equal(await p.getByText("Callback for Once Only").count(), 1, "the request is shown twice");
+          await p.context().close();
+        });
+
+        await test("I2: if the dashboard's activity can't load, an error with Try again is shown and recovers", async () => {
+          const p = await newPage();
+          await siteLogin(p, "9300000309", { next: "/" });
+          await p.route("**/api/me/activity", (r) => (r.request().method() === "GET" ? r.fulfill({ status: 500, contentType: "application/json", body: '{"error":"Something went wrong"}' }) : r.continue()));
+          await p.goto(site.url + "/dashboard");
+          await p.getByRole("alert").filter({ hasText: "We couldn’t load your searches and saved offers" }).waitFor();
+          await p.unroute("**/api/me/activity");
+          await p.getByRole("button", { name: "Try again" }).click();
+          await p.getByRole("alert").filter({ hasText: "We couldn’t load your searches" }).waitFor({ state: "detached" });
+          await p.context().close();
+        });
+
+        await test("I2: the offline development demo still works, keeping its data in this browser only", async () => {
+          const p = await newPage();
+          await p.route("**/api/auth/otp", (r) => r.fulfill({ status: 503, contentType: "application/json", body: '{"error":"down"}' }));
+          await p.goto(`${site.url}/login?next=${encodeURIComponent("/dashboard?tab=profile")}`);
+          await p.fill("#l-name", "Demo Person"); await p.fill("#l-contact", "9300000310");
+          await p.getByRole("button", { name: /Send OTP/ }).click(); await p.getByText(/Demo mode/).waitFor();
+          for (let i = 1; i <= 6; i++) await p.getByLabel(`Digit ${i}`).fill(String(i));
+          await p.getByRole("button", { name: /Verify & continue/ }).click(); await p.waitForURL((u) => u.pathname === "/dashboard");
+          await p.fill("input[name=city]", "Demo City"); await p.getByRole("button", { name: "Save personal details" }).click(); await p.getByText("Personal details saved").waitFor();
+          const demo = JSON.parse((await storage(p))["avodah.activity.demo"]);
+          assert.equal(demo.profile.city, "Demo City");
+          assert.equal((await stack.sql("select count(*)::int as n from users where phone = '9300000310'"))[0].n, 0, "the demo reached the server");
+          assert.deepEqual(p.errors, []);
           await p.context().close();
         });
       } finally {

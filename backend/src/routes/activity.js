@@ -8,7 +8,7 @@ import { db } from "../lib/db.js";
 import { emi as emiFn, formatShort } from "../lib/emi.js";
 import { HttpError, requireUser } from "../lib/http.js";
 import { leadLimiter } from "../lib/limits.js";
-import { activityItemBody, activityPut, applicationBody, callbackLead, creditLead, parse, profilePatch } from "../lib/validate.js";
+import { activityItemBody, activityKey, activityMerge, activityPut, applicationBody, callbackLead, creditLead, parse, profilePatch } from "../lib/validate.js";
 
 // Per-user dashboard data (replaces the browser-only store in frontend/src/lib/activity.js)
 // plus public lead forms (callback, credit report).
@@ -41,15 +41,40 @@ async function dashboard(userId) {
   return { ...out, applications: apps.map(toApp), profile: user?.profile ?? {} };
 }
 
-/** Prepends `item` to one activity list, keeping the newest MAX_ITEMS. `q` is the db or a transaction. */
-const pushItem = (userId, list, item, q = db) =>
-  q
+// Newest items kept per list (the website's own limits; older ones drop off).
+const CAPS = { searches: 30, compares: 20 };
+const cap = (list) => CAPS[list] ?? MAX_ITEMS;
+// The field that identifies a search or a saved offer: saving it again replaces the older copy instead of adding one.
+const KEY_FIELD = { searches: "query", saved: "key" };
+// Identity of any item when merging browser activity: merging the same items again changes nothing (idempotent).
+const IDENTITY = {
+  searches: (x) => x.query, saved: (x) => x.key,
+  compares: (x) => `${x.ts}|${(x.names ?? []).join(",")}`,
+  credit: (x) => `${x.ts}|${x.name}`, callbacks: (x) => `${x.ts}|${x.name}`,
+};
+
+/** `list` (the stored column) without the items whose `field` equals `value`, order kept. */
+const without = (list, field, value) =>
+  sql`(select coalesce(jsonb_agg(e order by i), '[]'::jsonb) from jsonb_array_elements(${activities[list]}) with ordinality as t(e, i) where e ->> ${field} is distinct from ${String(value)})`;
+
+/**
+ * Prepends `item` to one activity list (removing an older copy of the same search / saved offer) and keeps the newest
+ * `cap(list)`. One statement: ON CONFLICT DO UPDATE locks the row and builds on its current value, so two devices adding
+ * at once both keep their items. Returns the updated list. `q` is the db or a transaction.
+ */
+const pushItem = async (userId, list, item, q = db) => {
+  const k = KEY_FIELD[list];
+  const rest = k && item[k] != null ? without(list, k, item[k]) : sql`${activities[list]}`;
+  const [row] = await q
     .insert(activities)
     .values({ userId, [list]: [item] })
     .onConflictDoUpdate({
       target: activities.userId,
-      set: { [list]: sql`jsonb_path_query_array(jsonb_build_array(${json(item)}) || ${activities[list]}, ${`$[0 to ${MAX_ITEMS - 1}]`}::jsonpath)` },
-    });
+      set: { [list]: sql`jsonb_path_query_array(jsonb_build_array(${json(item)}) || ${rest}, ${`$[0 to ${cap(list) - 1}]`}::jsonpath)` },
+    })
+    .returning({ list: activities[list] });
+  return row.list;
+};
 
 /* ---------- logged-in user ---------- */
 
@@ -68,13 +93,55 @@ r.put("/me/activity", requireUser, async (req, res) => {
   res.json(await dashboard(req.user.id));
 });
 
-/** POST /api/me/activity/:list — prepend one item (search, saved offer, compare, …). */
+/** DELETE /api/me/activity — clear the five activity lists only (applications, profile, leads, documents are kept). */
+r.delete("/me/activity", requireUser, async (req, res) => {
+  const empty = Object.fromEntries(ACTIVITY_LISTS.map((k) => [k, []]));
+  await db.update(activities).set(empty).where(eq(activities.userId, req.user.id)); // one atomic statement
+  res.json(empty);
+});
+
+/**
+ * POST /api/me/activity/merge — fold activity kept in a browser (guest, or the old per-phone copy) into the account.
+ * Idempotent: items are matched by identity, so a retry after a lost answer adds nothing. One transaction holding the
+ * row lock: adds, removes and clears from other devices wait for it and then build on its result.
+ */
+r.post("/me/activity/merge", requireUser, async (req, res) => {
+  const body = parse(activityMerge, req.body);
+  const lists = await db.transaction(async (tx) => {
+    await tx.insert(activities).values({ userId: req.user.id }).onConflictDoNothing();
+    const [row] = await tx.select().from(activities).where(eq(activities.userId, req.user.id)).for("update");
+    const next = {};
+    for (const k of ACTIVITY_LISTS) {
+      const byId = new Map();
+      for (const x of [...(body[k] ?? []), ...row[k]]) {
+        const id = IDENTITY[k](x) ?? JSON.stringify(x);
+        if (!byId.has(id) || (x.ts ?? 0) > (byId.get(id).ts ?? 0)) byId.set(id, x); // the newer copy wins
+      }
+      next[k] = [...byId.values()].sort((a, b) => (b.ts ?? 0) - (a.ts ?? 0)).slice(0, cap(k));
+    }
+    await tx.update(activities).set(next).where(eq(activities.userId, req.user.id));
+    return next;
+  });
+  res.json(lists);
+});
+
+/** POST /api/me/activity/:list — prepend one item (search, saved offer, compare, …). Answers the item + the new `list`. */
 r.post("/me/activity/:list", requireUser, async (req, res) => {
   const { list } = req.params;
   if (!ACTIVITY_LISTS.includes(list)) throw new HttpError(404, "Unknown activity list");
   const item = { ...parse(activityItemBody, req.body), ts: Date.now() };
-  await pushItem(req.user.id, list, item);
-  res.status(201).json(item);
+  res.status(201).json({ ...item, list: await pushItem(req.user.id, list, item) });
+});
+
+/** DELETE /api/me/activity/:list?key=… — remove one search (by query) or saved offer (by key). One atomic statement. */
+r.delete("/me/activity/:list", requireUser, async (req, res) => {
+  const { list } = req.params;
+  const k = KEY_FIELD[list];
+  if (!k) throw new HttpError(404, "Only searches and saved offers can be removed one by one");
+  const { key } = parse(activityKey, req.query);
+  const [row] = await db.update(activities).set({ [list]: without(list, k, key) })
+    .where(eq(activities.userId, req.user.id)).returning({ list: activities[list] });
+  res.json({ list: row?.list ?? [] });
 });
 
 // Employment fields that belong to one type only: switching type clears the old type's, keeping shared ones

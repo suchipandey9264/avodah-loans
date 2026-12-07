@@ -9,7 +9,6 @@ import { NEEDS_BROWSER, launchBrowser, startSite } from "./site.js";
 
 const TODO = {
   "INT-B02": "INT-05",
-  "INT-E01": "I2",
   "INT-B17": "I5"
 };
 const OFFLINE = "captcha check needs Cloudflare's test service (TEST_CAPTCHA=off)";
@@ -76,7 +75,13 @@ async function siteLogin(p, phone, name, next = "/dashboard") {
   await p.goto(`${SITE}/login?next=${encodeURIComponent(next)}`);
   await p.fill("#l-name", name); await p.fill("#l-contact", phone);
   await p.getByRole("button", { name: /Send OTP/ }).click();
-  await p.getByRole("button", { name: "Fill it" }).click();
+  // Sending a code waits on Cloudflare's live test captcha twice (browser token, then the API's check): allow 30 s for
+  // that external service, and if the page shows an error instead, fail with its message rather than a bare timeout.
+  const fill = p.getByRole("button", { name: "Fill it" });
+  const error = p.locator("#l-contact-msg[role=alert]");
+  await Promise.race([fill.waitFor({ timeout: 30000 }), error.waitFor({ timeout: 30000 })]).catch(() => {});
+  if (!(await fill.isVisible())) throw new Error(`Login code not sent: ${(await error.isVisible()) ? await error.textContent() : "still sending after 30 s"}`);
+  await fill.click();
   const [req] = await Promise.all([p.waitForRequest("**/api/auth/verify"), p.getByRole("button", { name: /Verify & continue/ }).click()]);
   await p.waitForURL((u) => !u.pathname.startsWith("/login"));
   return req;

@@ -86,7 +86,12 @@ export const api = {
 
   // Dashboard
   activity: () => request("/me/activity"),
-  syncActivity: (activity) => request("/me/activity", { method: "PUT", body: activity }),
+  /** Folds activity kept in this browser into the account (idempotent). */
+  mergeActivity: (lists) => request("/me/activity/merge", { method: "POST", body: lists }),
+  /** list: "searches" (key = its query) | "saved" (key = its key) */
+  removeActivity: (list, key) => request(`/me/activity/${list}`, { method: "DELETE", query: { key } }),
+  /** Clears searches, saved offers, comparisons and request history (applications and profile are kept). */
+  clearActivity: () => request("/me/activity", { method: "DELETE" }),
   /** list: "searches" | "saved" | "compares" | "credit" | "callbacks" */
   logActivity: (list, item) => request(`/me/activity/${list}`, { method: "POST", body: item }),
   updateProfile: (profile) => request("/me/profile", { method: "PATCH", body: profile }),

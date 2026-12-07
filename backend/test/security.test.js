@@ -9,8 +9,7 @@ import { CAPTCHA, NEEDS_CRM, NEEDS_CRM_API, captchaOn, makeCheck, ok, startStack
 import { NEEDS_BROWSER, launchBrowser, startSite } from "./site.js";
 
 const TODO = {
-  "SC13": "SEC-04",
-  "SC15": "SEC-07"
+  "SC13": "SEC-04"
 };
 const OFFLINE = "captcha check needs Cloudflare's test service (TEST_CAPTCHA=off)";
 const SKIP_IF_OFFLINE = captchaOn ? {} : Object.fromEntries([].map((id) => [id, OFFLINE]));

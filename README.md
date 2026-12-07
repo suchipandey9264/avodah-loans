@@ -37,7 +37,7 @@ Backend config lives in `backend/.env` (copy from `backend/.env.example`): `DATA
 | `POST /api/emi` | EMI, total payment, total interest |
 | `POST /api/auth/otp`, `/api/auth/verify` | Mobile OTP login → bearer token (`OTP_DEMO=true` under `npm run dev` accepts any 6 digits) |
 | `GET /api/auth/me`, `POST /api/auth/logout` | Session |
-| `GET/PUT /api/me/activity`, `POST /api/me/activity/:list`, `PATCH /api/me/profile` | Dashboard data (login required) |
+| `GET /api/me/activity`, `POST /api/me/activity/:list`, `DELETE /api/me/activity/:list?key=`, `DELETE /api/me/activity`, `POST /api/me/activity/merge`, `PATCH /api/me/profile` | Dashboard data (login required): add one item, remove one search/saved offer, clear the activity lists, merge browser activity (idempotent). `PUT /api/me/activity` (replace whole lists) still exists but the website does not use it |
 | `POST/GET /api/applications` | Apply to an offer / list my applications |
 | `GET/POST /api/me/documents`, `GET/DELETE /api/me/documents/:id` | My uploaded documents (PDF/JPG/PNG ≤ 5 MB). Stored in the CRM’s `documents` table for staff review |
 | `POST /api/leads/callback`, `/api/leads/credit-report` | Public lead forms |
@@ -68,9 +68,19 @@ Every step lives in the URL, so the browser back button and shared links work.
 - `frontend/src/lib/motion.js` – GSAP + Lenis setup; `src/lib/emi.js` – EMI maths
 - `frontend/src/pages/` – one file per route; `src/components/` – shared sections
 
+## Browser data migration
+Since Phase 3.2 a logged-in customer's dashboard data (searches, saved offers, comparisons, request history, profile, applications) lives on the server and is held only in memory in the browser — nothing personal is written to browser storage, and logout clears it. Guests' activity stays in the browser (`avodah.activity.guest`) and is merged into their account once at login (the server merge is idempotent; the browser copy is removed only after the server confirms). The offline development demo keeps its data in `avodah.activity.demo`.
+
+Older versions kept each customer's copy in `avodah.activity.<phone or email>`. Transition, per browser:
+- The first time this version runs in a browser it records a start date (`avodah.legacyMigrationStart`).
+- For 30 days, a customer who logs in there has their own old copy merged into their account, then removed; other customers' copies are left alone.
+- After 30 days, the next time the site is opened in that browser, every remaining `avodah.activity.<phone or email>` copy is deleted, merged or not.
+- Never touched: guest activity, the demo data, the login session, and anything on the server (applications, profile, account, leads, documents).
+- Limitation: the cleanup only runs when the site is opened in that browser; a device that never opens it again keeps its old copies.
+
 ## Before launch
 - Lender rates, limits and features in `loans.js` are **sample data** — replace with live data from the API.
 - Phone/email in `CONTACT` are placeholders from the reference repo.
-- Login OTP, callback, credit report and "Apply" go to the backend. Searches, saved offers and the dashboard lists are still kept in the browser (switch them to `api.activity` / `api.syncActivity`).
+- Login OTP, callback, credit report and "Apply" go to the backend. Logged-in customers' searches, saved offers, comparisons and requests are kept on the server too (see "Browser data migration").
 - Production `.env`: `NODE_ENV=production`, `OTP_DEMO=false` (the server refuses to start with `OTP_DEMO=true` outside `npm run dev`), `TRUST_PROXY=1` behind Render/Nginx, and your real `TURNSTILE_SECRET_KEY` (outside `npm run dev` the server refuses to start without one, or with a `1x0000…` test key). `CORS_ORIGIN` must list every origin the site is served from (e.g. both `https://avodahloans.com` and `https://www.avodahloans.com`): captcha tokens are checked against those hostnames, and the server refuses to start if it names only localhost. Deploy the frontend together with the API: captcha tokens carry a per-form action the API checks.
 - The hero photo is hot-linked from Unsplash; download it into `public/` (or use your own) for production.

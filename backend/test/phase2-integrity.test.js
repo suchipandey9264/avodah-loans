@@ -201,6 +201,7 @@ else {
         p.errors = [];
         p.on("pageerror", (e) => p.errors.push(e.message));
         p.setDefaultTimeout(15000);
+        p.setDefaultNavigationTimeout(30000); // page loads from the development server occasionally take >15 s on a busy machine
         return p;
       };
       const siteLogin = async (p, phone, name, next = "/dashboard") => {
@@ -306,7 +307,10 @@ else {
           await p.fill("input[name=city]", "Nagpur"); await p.getByRole("button", { name: "Save personal details" }).click();
           await p.getByRole("alert").filter({ hasText: "Server says no" }).waitFor();
           assert.equal(await p.getByText("Personal details saved").isVisible(), false);
-          const stored = await p.evaluate(() => JSON.parse(localStorage.getItem("avodah.activity.9200000104")).profile.city);
+          // Phase 3.2: the profile is held in memory, not browser storage. Switch tabs (no reload): the form is rebuilt from
+          // what the browser has stored, which must still be the saved value, not the refused one.
+          await p.getByRole("button", { name: "Overview", exact: true }).click(); await p.getByRole("button", { name: "Personal details", exact: true }).click();
+          const stored = await p.inputValue("input[name=city]");
           assert.equal(stored, "Mumbai", "the browser kept the refused value");
           await p.unroute("**/api/me/profile");
           await p.reload(); await p.locator("input[name=city]").waitFor();
@@ -337,13 +341,10 @@ else {
         const p = await newPage();
         try {
           await siteLogin(p, "9200000106", "No Offers");
-          await p.waitForLoadState("networkidle"); // the page's own saves after login would overwrite the stored search
-          await p.evaluate(() => {
-            const k = "avodah.activity.9200000106";
-            const s = JSON.parse(localStorage.getItem(k) ?? "{}");
-            s.searches = [{ query: "?type=home&emp=salaried&amount=3500000&tenure=20&pincode=400001&income=1800000", type: "home", emp: "salaried", amount: 3500000, tenure: 20, income: 1800000, pincode: "400001", count: 0, bestRate: null, ts: Date.now() }];
-            localStorage.setItem(k, JSON.stringify(s));
-          });
+          // Phase 3.2: a logged-in customer's searches live on the server — record the no-offers search there.
+          const token = await p.evaluate(() => localStorage.getItem("avodah.token"));
+          const saved = await call("POST", "/me/activity/searches", { query: "?type=home&emp=salaried&amount=3500000&tenure=20&pincode=400001&income=1800000", type: "home", emp: "salaried", amount: 3500000, tenure: 20, income: 1800000, pincode: "400001", count: 0, bestRate: null }, token);
+          assert.equal(saved.status, 201);
           await p.goto(site.url + "/dashboard"); await p.getByRole("heading", { level: 1 }).waitFor();
           assert.ok(await p.getByText("Best rate seen").count());
           await p.goto(site.url + "/dashboard?tab=searches");

@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState } from "react";
-import { forgetProfile, setActivityUser, setApplications, updateProfile } from "./activity";
+import { endAccount, setActivityUser, setApplications, updateProfile } from "./activity";
 import { api, getToken } from "./api";
 
 // Session kept in this browser. The token (when the backend issued one) lives in lib/api.js.
@@ -44,10 +44,10 @@ export function AuthProvider({ children }) {
     try { localStorage.setItem(KEY, JSON.stringify(u)); } catch { /* storage unavailable */ }
   };
 
+  // Logout: the account's data leaves memory and this browser (its old per-customer copy too); guest activity is kept.
   const clear = () => {
-    forgetProfile();
+    endAccount(user?.id);
     setUser(null);
-    setActivityUser(null);
     try { localStorage.removeItem(KEY); } catch { /* storage unavailable */ }
   };
   const logout = () => {
