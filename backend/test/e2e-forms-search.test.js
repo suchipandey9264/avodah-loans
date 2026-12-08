@@ -191,7 +191,7 @@ await ctl("/api/otp-demo/on");
 {
   const p = await newPage();
   await t("UF17", "Login page", "Open /login while already logged in", "Sent to the dashboard (or told you're logged in)", async () => {
-    await login(p, "9876500123", "Asha Rao"); await p.goto(BASE + "/login"); await wait(800);
+    await login(p, "9876500123", "Asha Rao"); await p.goto(BASE + "/login"); await p.waitForURL((u) => !u.pathname.startsWith("/login"), { timeout: 5000 }).catch(() => {});
     ok(!p.url().includes("/login") || (await p.getByText(/already logged in/i).count()), "Login form shown again to a logged-in user");
   });
   await t("UF17b", "Login page", "Logged in; open /login?next=/support, then /login with no next", "Sent to /support, then to /dashboard", async () => {
@@ -329,6 +329,17 @@ await ctl("/api/restart");
     await p.getByRole("heading", { level: 1, name: /Offers/ }).waitFor({ timeout: 20000 });
     const sort = await p.locator("select").first().inputValue(); const eligible = await p.getByRole("button", { name: /Likely eligible/ }).getAttribute("aria-pressed");
     ok(sort === "emi" && eligible === "true", `After Back: sort "${sort}", likely-eligible ${eligible}${replay ? ", matching animation replayed" : ""}`);
+  });
+  // P4 on the production build (what customers get): the dev server's slower, double rendering made this timing depend on machine load.
+  await t("O01c", "Offers (production build)", "Normal (fast) offers reply, started from the loaded search page", "Offers within 2 s of the reply — the old fixed wait alone was 2.2 s (P4)", async () => {
+    const q = await newPage(); let replied = 0;
+    await q.goto(`${PROD}/search?type=home&emp=salaried&amount=3500000&tenure=15&income=1800000&pincode=400001`);
+    const go = q.getByRole("button", { name: /View loan offers/ }); await go.waitFor(); // app loaded and the details form ready
+    q.on("response", (res) => { if (res.url().includes("/api/offers?")) replied = Date.now(); });
+    await go.click();
+    await q.getByRole("heading", { level: 1, name: /Home Loan Offers/ }).waitFor({ timeout: 20000 }); const lag = replied ? Date.now() - replied : null;
+    await q.context().close();
+    ok(lag !== null && lag < 2000, `offers shown ${lag} ms after the reply`); return `${lag} ms after the reply`;
   });
 
   /* Support search */

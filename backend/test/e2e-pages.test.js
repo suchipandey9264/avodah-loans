@@ -231,13 +231,41 @@ await sql("delete from users where role_id is null");
 {
   const page = await newPage();
   await t("O01", "Offers", "Open offers for a ₹35 L home loan", "Matching animation, then a list of offers", async () => {
+    // The matching screen now shows only while offers load (P4); hold the local API's reply for 1 s so it is observable.
+    await page.route("**/api/offers?**", async (r) => { await wait(1000); await r.continue(); });
     await page.goto(`${BASE}/offers?${OFFERS_Q}`);
     await page.getByText(/Finding the best offers/).waitFor();
     await page.getByRole("heading", { level: 1, name: /Home Loan Offers/ }).waitFor({ timeout: 20000 });
+    await page.unroute("**/api/offers?**");
     const n = await offerCards(page).count();
     ok(n > 10, `${n} offers`);
     return `${n} offers listed`;
   });
+  // P4 / I7 on their own page, so O02 onwards keep using the same search as before.
+  /** Opens offers with the reply held for `hold` ms; returns the matching-screen text, the bar fill at 0.95 s, and how long after the reply the offers appeared. */
+  // The old screen waited 2.2 s after the reply; rendering the list takes ~0.25 s in the production build, up to ~1.5 s on the dev server under load.
+  const LAG_MS = 2000;
+  const timed = async (tenure, hold) => {
+    const q = await newPage(); let replied = 0;
+    if (hold) await q.route("**/api/offers?**", async (r) => { await wait(hold); await r.continue(); });
+    q.on("response", (res) => { if (res.url().includes("/api/offers?")) replied = Date.now(); });
+    await q.goto(`${BASE}/offers?${OFFERS_Q.replace("tenure=20", "tenure=" + tenure)}`);
+    let text = "", bar = null;
+    if (hold) {
+      const status = q.getByRole("status").filter({ hasText: /Finding the best offers/ }); await status.waitFor(); text = (await status.textContent()).trim();
+      await wait(950); // reply still held: every intro tween must have finished by now
+      bar = await q.locator(".match-bar").evaluate((e) => e.getBoundingClientRect().width / e.parentElement.getBoundingClientRect().width).catch(() => null);
+    }
+    await q.getByRole("heading", { level: 1, name: /Home Loan Offers/ }).waitFor({ timeout: 20000 });
+    const lag = replied ? Date.now() - replied : null; await q.context().close();
+    return { text, bar, lag };
+  };
+  await t("O01b", "Offers", "Slow offers reply (held 1.5 s)", "Matching screen without a pincode claim; its bar done by 0.8 s; offers within 2 s of the reply (P4, I7)", async () => {
+    const { text, bar, lag } = await timed(25, 1500);
+    ok(text && !/pincode/i.test(text) && bar >= 0.99 && lag !== null && lag < LAG_MS, `text "${text}"; bar filled ${bar} at 0.95 s; offers shown ${lag} ms after the reply`);
+    return `offers shown ${lag} ms after the reply`;
+  });
+  // O01c (fast reply) runs against the production build in e2e-forms-search.test.js.
   const rates = async () => (await page.locator("li.offer-card dd.text-brand-700").allTextContents()).map(num);
   await t("O02", "Offers", "Default sort", "Lowest rate first, 'Lowest rate' badge on the first card", async () => {
     const r = await rates();

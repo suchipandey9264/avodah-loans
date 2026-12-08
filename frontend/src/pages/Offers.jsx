@@ -18,18 +18,18 @@ const SORTS = [
 ];
 
 /* ---------- Matching animation ---------- */
-function Matching({ offers, onDone }) {
+// Shown only while the offers request is pending; it never delays offers that have arrived (P4).
+// Every intro tween ends by 0.8 s; the orbit keeps turning only while the request is still running.
+function Matching() {
   const root = useRef(null);
   useGSAP(
     () => {
       const fast = prefersReducedMotion();
-      const tl = gsap.timeline({ onComplete: onDone });
-      tl.to(".match-bar", { scaleX: 1, duration: fast ? 0.3 : 2.2, ease: "power1.inOut" });
+      gsap.to(".match-bar", { scaleX: 1, duration: fast ? 0.3 : 0.8, ease: "power1.inOut" });
       if (!fast) {
-        tl.from(".match-step", { x: -20, autoAlpha: 0, stagger: 0.55, duration: 0.4, ease: "power3.out" }, 0);
+        gsap.from(".match-step", { x: -20, autoAlpha: 0, stagger: 0.2, duration: 0.4, ease: "power3.out" });
         gsap.to(".match-orbit", { rotate: 360, duration: 8, ease: "none", repeat: -1 });
-        gsap.to(".match-orbit img", { rotate: -360, duration: 8, ease: "none", repeat: -1 });
-        gsap.from(".match-core", { scale: 0.6, autoAlpha: 0, duration: 0.8, ease: "back.out(2)" });
+        gsap.from(".match-core", { scale: 0.6, autoAlpha: 0, duration: 0.6, ease: "back.out(2)" });
       }
     },
     { scope: root }
@@ -38,12 +38,7 @@ function Matching({ offers, onDone }) {
   return (
     <div ref={root} role="status" aria-live="polite" className="flex min-h-[70dvh] flex-col items-center justify-center px-4 py-12 text-center">
       <div className="relative size-60">
-        <div className="match-orbit absolute inset-0 rounded-full border-2 border-dashed border-brand-200">
-          {offers.slice(0, 8).map((o, i) => {
-            const a = (i / 8) * Math.PI * 2;
-            return <LenderLogo key={o.id} logo={o.logo} name={o.name} className="absolute size-11 rounded-full border border-line bg-white object-contain p-1.5 shadow" style={{ left: `calc(50% + ${Math.cos(a) * 120}px - 22px)`, top: `calc(50% + ${Math.sin(a) * 120}px - 22px)` }} />;
-          })}
-        </div>
+        <div className="match-orbit absolute inset-0 rounded-full border-2 border-dashed border-brand-200" />
         <div className="match-core absolute inset-12 grid place-items-center rounded-full bg-brand-700 text-white shadow-[0_0_0_12px_rgb(70_32_141/0.12)]">
           <Icon name="Search" size={44} />
         </div>
@@ -53,7 +48,8 @@ function Matching({ offers, onDone }) {
         <div className="match-bar h-full origin-left scale-x-0 rounded-full bg-gradient-to-r from-brand-600 to-flame-500" />
       </div>
       <ul className="mt-6 grid gap-2 text-left text-sm text-muted">
-        {[offers.length ? `Checking ${offers.length} lenders` : "Checking lenders", "Matching your profile & pincode", "Calculating EMIs and eligibility"].map((s, i) => (
+        {/* No pincode claim: lenders aren't matched by pincode (no verified serviceability data, I7). */}
+        {["Checking lenders", "Calculating EMIs and eligibility"].map((s, i) => (
           <li key={i} className="match-step flex items-center gap-2"><Icon name="CircleCheck" size={16} className="text-success" />{s}</li>
         ))}
       </ul>
@@ -176,7 +172,6 @@ export default function Offers() {
     type.tenures.includes(tenure) &&
     detailsSchema(type).safeParse({ amount, pincode: pincode ?? "", income: annualIncome }).success;
 
-  const [loading, setLoading] = useState(true);
   const [sort, setSort] = useState("rate");
   const [filters, setFilters] = useState(NO_FILTERS);
   const [onlyEligible, setOnlyEligible] = useState(false);
@@ -213,9 +208,9 @@ export default function Offers() {
 
   // Record the search for the dashboard once results are shown (never for a search that failed to load).
   useEffect(() => {
-    if (!valid || loading || !result.offers) return;
+    if (!valid || !result.offers) return;
     logSearch({ query: location.search, type: type.id, emp, amount, tenure, income: annualIncome, pincode, count: all.length, bestRate: all.length ? minRate : null });
-  }, [valid, loading, location.search, result.offers]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [valid, location.search, result.offers]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!toast) return;
@@ -225,14 +220,14 @@ export default function Offers() {
 
   useGSAP(
     () => {
-      if (loading) return;
+      if (pending) return;
       const mm = gsap.matchMedia();
       mm.add(MOTION_OK, () => {
         gsap.from(".offer-card", { y: 30, autoAlpha: 0, duration: 0.6, stagger: 0.05, ease: "power3.out", clearProps: "all" });
       });
       return () => mm.revert();
     },
-    { scope: listRef, dependencies: [loading, sort, JSON.stringify(filters), onlyEligible], revertOnUpdate: true }
+    { scope: listRef, dependencies: [pending, sort, JSON.stringify(filters), onlyEligible], revertOnUpdate: true }
   );
 
   if (!valid) return <Navigate to="/search" replace />;
@@ -293,8 +288,8 @@ export default function Offers() {
       </section>
     );
   }
-  // The matching animation plays once the offers have arrived (so it can show their logos).
-  if (loading || pending) return <Matching key={pending ? "wait" : "ready"} offers={all} onDone={pending ? undefined : () => setLoading(false)} />;
+  // The matching screen shows only while the request is pending; offers render the moment they arrive (P4).
+  if (pending) return <Matching />;
 
   return (
     <div className="min-h-dvh bg-paper pb-32">
