@@ -14,6 +14,23 @@ export class HttpError extends Error {
 
 export const sha256 = (s) => createHash("sha256").update(s).digest("hex");
 
+/**
+ * HTTP methods the registered routes accept for a raw URL path, sorted (e.g. ["GET", "HEAD"]); [] when no route has it (FSA-15).
+ * Relies on Express 5's router internals (router 2.x: `router.stack`, `layer.match`, `layer.route._methods()`, a mounted
+ * router's `layer.handle.stack`) — the same ones Express uses for its own OPTIONS reply. http.test.js fails if an upgrade
+ * changes them, and the caller treats any error as "no route" (404).
+ */
+export function allowedMethods(router, path) {
+  const found = new Set();
+  for (const layer of router.stack) {
+    if (!layer.match(path)) continue;
+    if (layer.route) for (const m of layer.route._methods()) found.add(m);
+    // A mounted router: check the rest of the path against its own routes.
+    else if (Array.isArray(layer.handle?.stack)) for (const m of allowedMethods(layer.handle, path.slice(layer.path.length) || "/")) found.add(m);
+  }
+  return [...found].sort();
+}
+
 export const UNAVAILABLE = "Our service is temporarily unavailable — please try again in a moment.";
 // Connection-level failures (database down, restarting or unreachable), as opposed to a bad query.
 const DB_DOWN_CODES = new Set(["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "EPIPE", "ENOTFOUND", "EAI_AGAIN", "57P01", "57P02", "57P03", "08000", "08001", "08003", "08004", "08006"]);

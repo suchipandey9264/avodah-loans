@@ -7,7 +7,6 @@ import { createHash } from "node:crypto";
 import { CAPTCHA, NEEDS_CRM, captchaOn, makeCheck, ok, startStack, wait, within } from "./harness.js";
 
 const TODO = {
-  "API-G02": "FSA-15"
 };
 const OFFLINE = "captcha check needs Cloudflare's test service (TEST_CAPTCHA=off)";
 const SKIP_IF_OFFLINE = captchaOn ? {} : Object.fromEntries(["API-A05","API-L04"].map((id) => [id, OFFLINE]));
@@ -87,12 +86,36 @@ await c("API-C21", "POST /emi", "Months 0 / rate 0", "400 for 0 months; rate 0 g
 
 /* ---------------- General ---------------- */
 await c("API-G01", "GET /api/nope", "Unknown endpoint", "404 JSON", async () => { const r = await call("GET", "/nope"); is(r, 404); ok(r.json?.error === "Not found", r.text); });
-await c("API-G02", "GET /api/auth/otp", "Wrong HTTP method", "405 Method Not Allowed", async () => { const r = await call("GET", "/auth/otp"); is(r, 405); });
+await c("API-G02", "GET /api/auth/otp", "Wrong HTTP method", "405 Method Not Allowed", async () => { const r = await call("GET", "/auth/otp"); is(r, 405); ok(r.headers.get("allow") === "POST", `Allow: ${r.headers.get("allow")}`); });
 await c("API-G03", "POST /api/leads/callback", "Body over 100 KB", "413 'Request is too large'", async () => { const r = await call("POST", "/leads/callback", { raw: JSON.stringify({ name: "x".repeat(120000) }), headers: { "Content-Type": "application/json" } }); is(r, 413); ok(/too large/i.test(r.json.error), r.json.error); });
 await c("API-G04", "POST /api/leads/callback", "Malformed JSON", "400 'Invalid JSON'", async () => { const r = await call("POST", "/leads/callback", { raw: "{bad", headers: { "Content-Type": "application/json" } }); is(r, 400); ok(r.json.error === "Invalid JSON", r.json.error); });
 await c("API-G05", "POST /api/emi", "JSON sent as text/plain", "400 validation error, not 500", async () => { const r = await call("POST", "/emi", { raw: JSON.stringify({ principal: 1, rate: 1, months: 1 }), headers: { "Content-Type": "text/plain" } }); is(r, 400); });
 await c("API-G06", "CORS", "Request from an unknown origin", "No Access-Control-Allow-Origin header", async () => { const r = await call("GET", "/loan-types", { headers: { Origin: "https://evil.example" } }); ok(!r.headers.get("access-control-allow-origin"), `ACAO: ${r.headers.get("access-control-allow-origin")}`); });
 await c("API-G07", "CORS", "Preflight from the site's origin", "204 with allow-origin", async () => { const r = await fetch(API + "/leads/callback", { method: "OPTIONS", headers: { Origin: "http://localhost:5173", "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "content-type" } }); ok(r.status === 204 && r.headers.get("access-control-allow-origin") === "http://localhost:5173", `${r.status}`); });
+// FSA-15: a known path with an unsupported method → 405 with the methods its registered routes accept (no OPTIONS: cors() answers those).
+const ID = "123e4567-e89b-12d3-a456-426614174000";
+await c("API-G08", "Wrong method on known paths", "App route, mounted routers, route parameter (no token), shared path, trailing slash, HEAD on a POST-only path", "405 + exact Allow; JSON error; security headers kept", async () => {
+  const out = [];
+  for (const [m, p, allow] of [["DELETE", "/loan-types", "GET, HEAD"], ["PATCH", "/health", "GET, HEAD"], ["PUT", `/me/documents/${ID}`, "DELETE, GET, HEAD"], ["GET", "/me/activity/merge", "DELETE, POST"], ["GET", "/auth/otp/", "POST"], ["HEAD", "/auth/otp", "POST"]]) {
+    const r = await call(m, p);
+    const good = r.status === 405 && r.headers.get("allow") === allow && (m === "HEAD" ? r.text === "" : r.json?.error === "Method not allowed") && r.headers.get("x-content-type-options") === "nosniff";
+    out.push(`${m} ${p} → ${r.status} Allow: ${r.headers.get("allow")}${good ? "" : " ✗ " + r.text.slice(0, 80)}`);
+  }
+  ok(!out.some((s) => s.includes("✗")), out.join(" | "));
+});
+await c("API-G09", "Unknown API paths", "GET/POST /nope, /auth/nope, deeper than any route, prefix of real paths", "404 'Not found', no Allow header", async () => {
+  const out = [];
+  for (const [m, p] of [["GET", "/nope"], ["POST", "/nope"], ["GET", "/auth/nope"], ["GET", "/lenders/x/y"], ["DELETE", "/me"]]) {
+    const r = await call(m, p); out.push(`${m} ${p} → ${r.status}${r.status === 404 && r.json?.error === "Not found" && !r.headers.get("allow") ? "" : " ✗"}`);
+  }
+  ok(!out.some((s) => s.includes("✗")), out.join(" | "));
+});
+await c("API-G10", "Supported methods unchanged", "HEAD /loan-types; OPTIONS preflight on a known and an unknown path", "200 with no body; 204 from CORS for both", async () => {
+  const h = await call("HEAD", "/loan-types");
+  const pre = (p) => fetch(API + p, { method: "OPTIONS", headers: { Origin: "http://localhost:5173", "Access-Control-Request-Method": "POST" } });
+  const a = await pre("/auth/otp"); const b = await pre("/nope");
+  ok(h.status === 200 && h.text === "" && a.status === 204 && b.status === 204 && a.headers.get("access-control-allow-origin") === "http://localhost:5173", `HEAD ${h.status} body ${h.text.length}; OPTIONS ${a.status}/${b.status}`);
+});
 
 /* ---------------- Tokens ---------------- */
 const login = async (phone, name) => (await call("POST", "/auth/verify", { body: { phone, otp: "000000", name } })).json;

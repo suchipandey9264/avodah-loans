@@ -42,6 +42,8 @@ Backend config lives in `backend/.env` (copy from `backend/.env.example`): `DATA
 | `GET/POST /api/me/documents`, `GET/DELETE /api/me/documents/:id` | My uploaded documents (PDF/JPG/PNG ≤ 5 MB). Stored in the CRM’s `documents` table for staff review |
 | `POST /api/leads/callback`, `/api/leads/credit-report` | Public lead forms |
 
+A known `/api` path called with a method it doesn't support gets **405** with an `Allow` header (e.g. `GET /api/auth/otp` → `Allow: POST`; `HEAD` is listed wherever `GET` is, `OPTIONS` is not — CORS answers every preflight with 204); unknown paths get 404. The allowed methods come from the registered routes (`allowedMethods` in `backend/src/lib/http.js`), which reads Express 5 router internals (`router.stack`, `layer.match`, `route._methods()`); `src/lib/http.test.js` is the compatibility test that fails if an Express/router upgrade changes them, and if the lookup ever fails the API answers 404 instead.
+
 The frontend client for all of these is `frontend/src/lib/api.js`. The pages still use the local `lib/` modules; switch them to `api.*` calls page by page.
 
 ## Pages

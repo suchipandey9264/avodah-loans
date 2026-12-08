@@ -1,7 +1,7 @@
 import cors from "cors";
 import express from "express";
 import { connectDB, pool } from "./lib/db.js";
-import { HttpError, UNAVAILABLE, isDbUnavailable, session } from "./lib/http.js";
+import { HttpError, UNAVAILABLE, allowedMethods, isDbUnavailable, session } from "./lib/http.js";
 import { captchaEnabled, captchaHostsLocalOnly, captchaTestKey } from "./lib/captcha.js";
 import { apiLimiter } from "./lib/limits.js";
 import activity from "./routes/activity.js";
@@ -44,7 +44,19 @@ app.use("/api/auth", auth);
 app.use("/api", activity);
 app.use("/api", documents);
 
-app.use("/api", (_req, _res, next) => next(new HttpError(404, "Not found")));
+// No route answered. A known API path with another method → 405 + Allow (FSA-15); anything else → 404.
+// OPTIONS never gets here: cors() answers every preflight with 204.
+app.use("/api", (req, res, next) => {
+  let allow = [];
+  try {
+    allow = allowedMethods(req.app.router, req.originalUrl.split("?")[0]); // the raw path, as the router matched it
+  } catch (err) {
+    console.error("[405] route inspection failed:", err.message); // fail safe: plain 404, nothing internal in the response
+  }
+  if (!allow.length || allow.includes(req.method)) return next(new HttpError(404, "Not found"));
+  res.set("Allow", allow.join(", "));
+  next(new HttpError(405, "Method not allowed"));
+});
 
 // eslint-disable-next-line no-unused-vars
 app.use((err, req, res, _next) => {
