@@ -675,12 +675,13 @@ function EmploymentForm({ profile, onSaved }) {
 /* ---------- Page ---------- */
 
 export default function Dashboard() {
-  const { user, logout } = useAuth();
+  const { user, logout, logoutAll } = useAuth();
   const a = useActivity();
   const [params, setParams] = useSearchParams();
   const tab = TABS.some((t) => t.id === params.get("tab")) ? params.get("tab") : "overview";
   const root = useRef(null);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [confirmLogoutAll, setConfirmLogoutAll] = useState(false);
   const [toast, setToast] = useState(null); // { msg, error }
   const toastTimer = useRef();
   const [profileError, setProfileError] = useState("");
@@ -1196,6 +1197,20 @@ export default function Dashboard() {
                     </div>
                   ) : (
                     <button onClick={() => setConfirmClear(true)} className="mt-4 inline-flex min-h-10 items-center gap-2 rounded-xl border border-red-200 px-4 text-sm font-semibold text-red-700 hover:bg-red-50"><Icon name="Trash2" size={16} /> Clear activity</button>
+                  )}
+                </div>
+
+                <div className="dash-anim rounded-2xl border border-line bg-white p-5">
+                  <h3 className="font-bold">Devices</h3>
+                  <p className="mt-1 text-sm text-muted">Lost a phone, or used a shared computer? Log out everywhere you’re signed in, including this device. You’ll be logged out automatically after 7 days without use.</p>
+                  {confirmLogoutAll ? (
+                    <div className="mt-4 flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-medium">Log out of all devices?</span>
+                      <button onClick={() => logoutAll().catch((err) => { setConfirmLogoutAll(false); flash(err.message, true); })} className="inline-flex min-h-10 items-center rounded-xl bg-red-700 px-4 text-sm font-semibold text-white">Yes, log out everywhere</button>
+                      <button onClick={() => setConfirmLogoutAll(false)} className="inline-flex min-h-10 items-center rounded-xl border border-line px-4 text-sm font-semibold">Cancel</button>
+                    </div>
+                  ) : (
+                    <button onClick={() => setConfirmLogoutAll(true)} className="mt-4 inline-flex min-h-10 items-center gap-2 rounded-xl border border-line px-4 text-sm font-semibold hover:bg-brand-50"><Icon name="LogOut" size={16} /> Log out of all devices</button>
                   )}
                 </div>
                 <button onClick={logout} className="inline-flex min-h-10 items-center gap-2 justify-self-start rounded-xl px-2 font-medium text-muted hover:text-ink lg:hidden"><Icon name="LogOut" size={18} /> Log out</button>

@@ -8,9 +8,7 @@ import http from "node:http";
 import { CAPTCHA, NEEDS_CRM, NEEDS_CRM_API, captchaOn, makeCheck, ok, startStack, wait, within } from "./harness.js";
 import { NEEDS_BROWSER, launchBrowser, startSite } from "./site.js";
 
-const TODO = {
-  "SC13": "SEC-04"
-};
+const TODO = {};
 const OFFLINE = "captcha check needs Cloudflare's test service (TEST_CAPTCHA=off)";
 const SKIP_IF_OFFLINE = captchaOn ? {} : Object.fromEntries([].map((id) => [id, OFFLINE]));
 const SUITE_SKIP = NEEDS_CRM || NEEDS_CRM_API || NEEDS_BROWSER;
@@ -153,9 +151,10 @@ await t("SC12", "File upload", "PDF header followed by HTML/script (polyglot); S
 });
 
 /* ---------- 3. Sessions ---------- */
-await t("SC13", "Sessions", "Two devices logged in; log out on one", "A way to end all sessions (e.g. after a stolen phone/token)", async () => {
+// Phase 3.5 (approved): normal logout ends only that device; "Log out of all devices" is the way to end them all.
+await t("SC13", "Sessions", "Two devices logged in; 'Log out of all devices' on one", "A way to end all sessions (e.g. after a stolen phone/token)", async () => {
   const a = await verifyDemo("9000000924"); const b = await verifyDemo("9000000924");
-  await api("POST", "/auth/logout", { token: a }); const still = await api("GET", "/auth/me", { token: b });
+  await api("POST", "/auth/logout-all", { token: a }); const still = await api("GET", "/auth/me", { token: b });
   const [{ n }] = await sql("select count(*)::int as n from sessions s join users u on u.id = s.user_id where u.phone = '9000000924'");
   ok(still.status === 401, `other device still valid (HTTP ${still.status}); ${n} live session(s), each lasting 30 days; no 'log out everywhere' endpoint and the CRM cannot revoke customer sessions`);
 });

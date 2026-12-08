@@ -25,7 +25,14 @@ export function isDbUnavailable(err) {
   return false;
 }
 
-/** Reads the Bearer token and attaches req.user (or null). */
+// Customer sessions (B-10, SEC-04): a session lapses after 7 days without use and 30 days after login, however often it
+// is used. Each use moves the expiry to min(now + 7 days, created + 30 days) — at most one write an hour; sessions from
+// before this policy (30-day expiry) move to the 7-day rule on their first use.
+export const SESSION_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
+export const SESSION_MAX_MS = 30 * 24 * 60 * 60 * 1000;
+const RENEW_STEP_MS = 60 * 60 * 1000;
+
+/** Reads the Bearer token and attaches req.user (or null); renews the session's expiry as above. */
 export async function session(req, _res, next) {
   req.user = null;
   req.tokenHash = null;
@@ -33,16 +40,18 @@ export async function session(req, _res, next) {
   const token = req.get("authorization")?.replace(/^Bearer\s+/i, "");
   if (!token) return next();
   const tokenHash = sha256(token);
+  const now = Date.now();
   let row;
   try {
     [row] = await db
-      .select({ user: users })
+      .select({ user: users, expiresAt: sessions.expiresAt, createdAt: sessions.createdAt })
       .from(sessions)
       .innerJoin(users, eq(sessions.userId, users.id))
       .where(
         and(
           eq(sessions.tokenHash, tokenHash),
-          gt(sessions.expiresAt, new Date()),
+          gt(sessions.expiresAt, new Date(now)),
+          gt(sessions.createdAt, new Date(now - SESSION_MAX_MS)), // never valid beyond 30 days from login
           // Customer sessions of active customer accounts only: a CRM staff token, a staff account or a suspended/pending
           // account never opens the website API (S8, INT-04). These columns are CRM-owned: read via to_jsonb (null-safe).
           sql`coalesce(to_jsonb(${sessions}) ->> 'kind', 'customer') = 'customer'`,
@@ -60,6 +69,15 @@ export async function session(req, _res, next) {
   if (row) {
     req.tokenHash = tokenHash;
     req.user = row.user;
+    const target = Math.min(now + SESSION_IDLE_MS, new Date(row.createdAt).getTime() + SESSION_MAX_MS);
+    if (Math.abs(target - new Date(row.expiresAt).getTime()) > RENEW_STEP_MS) {
+      try {
+        await db.update(sessions).set({ expiresAt: new Date(target) }).where(eq(sessions.tokenHash, tokenHash));
+      } catch (err) {
+        // A failed renewal must not fail the request: the session is still valid until its current expiry.
+        if (!isDbUnavailable(err)) console.error("[session] renewal failed:", err.message);
+      }
+    }
   }
   next();
 }

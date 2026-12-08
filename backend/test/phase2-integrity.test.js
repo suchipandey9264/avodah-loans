@@ -309,7 +309,13 @@ else {
           assert.equal(await p.getByText("Personal details saved").isVisible(), false);
           // Phase 3.2: the profile is held in memory, not browser storage. Switch tabs (no reload): the form is rebuilt from
           // what the browser has stored, which must still be the saved value, not the refused one.
-          await p.getByRole("button", { name: "Overview", exact: true }).click(); await p.getByRole("button", { name: "Personal details", exact: true }).click();
+          const tab = (name) => p.locator("nav[aria-label='Dashboard sections'] button[aria-current='page']", { hasText: name });
+          await p.getByRole("button", { name: "Overview", exact: true }).click();
+          await tab("Overview").waitFor(); // the Overview tab is active…
+          await p.locator("input[name=city]").waitFor({ state: "detached" }); // …and the profile form (with the typed value) is gone
+          await p.getByRole("button", { name: "Personal details", exact: true }).click();
+          await tab("Personal details").waitFor();
+          await p.locator("input[name=city]").waitFor(); // the form is rebuilt from what the browser has stored
           const stored = await p.inputValue("input[name=city]");
           assert.equal(stored, "Mumbai", "the browser kept the refused value");
           await p.unroute("**/api/me/profile");

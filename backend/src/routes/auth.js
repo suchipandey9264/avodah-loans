@@ -5,7 +5,7 @@ import { z } from "zod";
 import { otps, sessions, users } from "../db/schema.js";
 import { requireCaptcha } from "../lib/captcha.js";
 import { db } from "../lib/db.js";
-import { HttpError, publicUser, requireUser, sha256 } from "../lib/http.js";
+import { HttpError, SESSION_IDLE_MS, publicUser, requireUser, sha256 } from "../lib/http.js";
 import { otpContactLimiter, otpDailyLimiter, otpIpLimiter, verifyLimiter } from "../lib/limits.js";
 import { email, parse, phone, verifyBody } from "../lib/validate.js";
 
@@ -14,7 +14,6 @@ const r = Router();
 // to start with OTP_DEMO=true anywhere else (S1).
 export const DEMO = process.env.OTP_DEMO === "true" && process.env.NODE_ENV === "development";
 const OTP_TTL = 5 * 60 * 1000;
-const SESSION_TTL = 30 * 24 * 60 * 60 * 1000;
 // Wrong guesses per live code window (carried over on resend); with the send caps (3 per 10 min, 10 per day, after the
 // captcha) that is at most ~50 guesses a day per number. No longer lock: it would mostly let attackers lock users out.
 const MAX_TRIES = 5;
@@ -90,14 +89,24 @@ r.post("/verify", verifyLimiter, async (req, res) => {
     .returning();
 
   const token = randomBytes(32).toString("hex");
-  await db.insert(sessions).values({ tokenHash: sha256(token), userId: user.id, expiresAt: new Date(Date.now() + SESSION_TTL) });
+  await db.insert(sessions).values({ tokenHash: sha256(token), userId: user.id, expiresAt: new Date(Date.now() + SESSION_IDLE_MS) });
   res.json({ token, user: publicUser(user) });
 });
 
 r.get("/me", requireUser, (req, res) => res.json({ user: publicUser(req.user) }));
 
+/** POST /api/auth/logout — ends this device's session only. */
 r.post("/logout", async (req, res) => {
   if (req.tokenHash) await db.delete(sessions).where(eq(sessions.tokenHash, req.tokenHash));
+  res.json({ ok: true });
+});
+
+/** POST /api/auth/logout-all — ends every website session of this customer (SEC-04). Never CRM staff sessions. */
+r.post("/logout-all", requireUser, async (req, res) => {
+  await db.delete(sessions).where(and(
+    eq(sessions.userId, req.user.id),
+    sql`coalesce(to_jsonb(${sessions}) ->> 'kind', 'customer') = 'customer'`, // CRM-owned column: read via to_jsonb
+  ));
   res.json({ ok: true });
 });
 

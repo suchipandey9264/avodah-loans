@@ -169,12 +169,12 @@ const PH = "9876500404";
 let appRef, appId, custId;
 {
   const p = await newPage();
-  await t("INT-D01", "Auth & session", "Website login → session row → token in browser", "customer session, ~30-day expiry, stored token matches", async () => {
+  await t("INT-D01", "Auth & session", "Website login → session row → token in browser", "customer session, ~7-day expiry (B-10), stored token matches", async () => {
     const req = await siteLogin(p, PH, "Asha Rao");
     const body = JSON.parse(req.postData()); ok(body.phone === PH && body.otp && body.name === "Asha Rao", req.postData());
     const token = await p.evaluate(() => localStorage.getItem("avodah.token"));
     const [s] = await sql(`select kind, extract(epoch from (expires_at - now()))/86400 as days from sessions where token_hash = '${sha(token)}'`);
-    ok(s?.kind === "customer" && s.days > 29.9 && s.days <= 30, JSON.stringify(s));
+    ok(s?.kind === "customer" && s.days > 6.9 && s.days <= 7, JSON.stringify(s)); // Phase 3.5 / B-10: 7 days without use
   });
   custId = await userId(PH);
   await t("INT-B03", "Website → CRM", "New website customer → CRM customers", "Customer listed with a customer code and the phone", async () => {

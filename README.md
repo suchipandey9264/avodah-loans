@@ -78,6 +78,13 @@ Older versions kept each customer's copy in `avodah.activity.<phone or email>`. 
 - Never touched: guest activity, the demo data, the login session, and anything on the server (applications, profile, account, leads, documents).
 - Limitation: the cleanup only runs when the site is opened in that browser; a device that never opens it again keeps its old copies.
 
+## Customer sessions
+- A website login lasts **7 days without use** and **30 days at most** from the moment of login, however often it is used. Each use moves the expiry to whichever comes first (written at most once an hour).
+- **Log out** ends only this device. **Dashboard → Personal details → Devices → Log out of all devices** (`POST /api/auth/logout-all`) ends every website session of that customer; CRM staff sessions are never touched.
+- A device whose session has ended (expired, or logged out everywhere from another device) drops its token and shows the logged-out state on its next API request (any 401).
+- Sessions created before this policy (30-day expiry) stay valid until that expiry — never beyond 30 days from login — and move to the 7-day rule on their first use. No data change or migration is needed.
+- The login token is still kept in browser storage; moving it to an httpOnly cookie is planned as a separate security phase.
+
 ## Before launch
 - Lender rates, limits and features in `loans.js` are **sample data** — replace with live data from the API.
 - Phone/email in `CONTACT` are placeholders from the reference repo.

@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState } from "react";
 import { endAccount, setActivityUser, setApplications, updateProfile } from "./activity";
-import { api, getToken } from "./api";
+import { SESSION_ENDED, api, getToken } from "./api";
 
 // Session kept in this browser. The token (when the backend issued one) lives in lib/api.js.
 // user = { id, name, phone, email, since, demo? } — `id` is the phone or email they signed in with;
@@ -54,6 +54,21 @@ export function AuthProvider({ children }) {
     api.logout().catch(() => {});
     clear();
   };
+  /** Logs out on every device; throws (and stays logged in here) if the server didn't confirm. */
+  const logoutAll = async () => {
+    await api.logoutAll();
+    clear();
+  };
+
+  // The API answered 401 to this session (expired or ended elsewhere): log out here too.
+  useEffect(() => {
+    if (!user || user.demo) return; // logged-out visitors and the offline demo have no session to end
+    // A 401 can arrive while the page is loading, before this listener exists (INT-D03): the token is already gone, so
+    // finish that logout now.
+    if (!getToken()) return clear();
+    window.addEventListener(SESSION_ENDED, clear);
+    return () => window.removeEventListener(SESSION_ENDED, clear);
+  }, [user]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!initial || !getToken()) return;
@@ -66,7 +81,7 @@ export function AuthProvider({ children }) {
     }, (err) => { if (err.status === 401) api.logout().catch(() => {}).finally(clear); });
   }, []);
 
-  return <AuthCtx.Provider value={{ user, login, logout }}>{children}</AuthCtx.Provider>;
+  return <AuthCtx.Provider value={{ user, login, logout, logoutAll }}>{children}</AuthCtx.Provider>;
 }
 
 export const useAuth = () => useContext(AuthCtx);

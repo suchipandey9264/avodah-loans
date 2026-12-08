@@ -19,6 +19,7 @@ const RETRY_DELAYS = [500, 1000, 2000, 3000];
 const UNAVAILABLE_MSG = "Our server is temporarily unavailable. Please try again in a moment.";
 const TIMEOUT_MSG = "The server is taking too long to answer. Please check your connection and try again.";
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+export const SESSION_ENDED = "avodah:session-ended";
 
 async function request(path, { method = "GET", body, query, blob = false } = {}) {
   const qs = query ? "?" + new URLSearchParams(query) : "";
@@ -52,6 +53,12 @@ async function request(path, { method = "GET", body, query, blob = false } = {})
     await wait(RETRY_DELAYS[attempt]);
   }
 
+  // A 401 on a request that carried a token: this session has ended (expired, or "log out of all devices" on another
+  // device). Remove the token and tell the app, so it shows the logged-out state (SEC-04). Outages are 503, never 401.
+  if (res.status === 401 && token) {
+    setToken(null);
+    window.dispatchEvent(new Event(SESSION_ENDED));
+  }
   if (blob && res.ok) return res.blob();
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -82,6 +89,11 @@ export const api = {
   me: () => request("/auth/me"),
   async logout() {
     try { await request("/auth/logout", { method: "POST" }); } finally { setToken(null); }
+  },
+  /** Ends every session of this customer, on all devices. Throws if the server didn't confirm (still logged in). */
+  async logoutAll() {
+    await request("/auth/logout-all", { method: "POST" });
+    setToken(null);
   },
 
   // Dashboard

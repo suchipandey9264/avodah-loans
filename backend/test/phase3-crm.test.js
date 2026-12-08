@@ -1,6 +1,7 @@
 // Phase 3 website ↔ CRM integration — regression tests. Throwaway in-memory PostgreSQL only (harness.js); never Neon.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
@@ -272,6 +273,90 @@ else {
       assert.equal((await callback("9300000408")).status, 201);
       for (let i = 0; i < 4; i++) assert.equal((await callback("9300000408")).status, 409);
       assert.equal((await callback("9300000409")).status, 429);
+    });
+
+    /* ---------- 3.5: customer sessions — 7 days idle, 30 days max, log out of all devices (SEC-04) ---------- */
+    const DAY = 864e5;
+    const hashOf = (t) => createHash("sha256").update(t).digest("hex");
+    const sess = async (t) => (await stack.sql(`select extract(epoch from expires_at) * 1000 as e, extract(epoch from created_at) * 1000 as c from sessions where token_hash = '${hashOf(t)}'`))[0];
+    const setSess = (t, set) => stack.sql(`update sessions set ${set} where token_hash = '${hashOf(t)}'`);
+    const me = async (t) => (await call("GET", "/auth/me", null, t)).status;
+    const near = (a, b, ms = 60e3) => Math.abs(Number(a) - Number(b)) < ms;
+
+    await test("SEC-04: a new session lasts 7 days without use; once expired the API answers 401", async () => {
+      await stack.restartApi(); // fresh per-IP login limits
+      const t = await tokenFor("9300000601");
+      const s = await sess(t);
+      assert.ok(near(s.e - s.c, 7 * DAY), `expiry ${(s.e - s.c) / DAY} days after login`);
+      await setSess(t, "expires_at = now() - interval '1 second'");
+      assert.equal(await me(t), 401);
+    });
+    await test("SEC-04: use renews the expiry to 7 days ahead, but never beyond 30 days from login", async () => {
+      const t = await tokenFor("9300000602");
+      await setSess(t, "expires_at = now() + interval '1 day'");
+      assert.equal(await me(t), 200);
+      let s = await sess(t);
+      assert.ok(near(s.e, Date.now() + 7 * DAY), "not renewed to 7 days ahead");
+      await setSess(t, "created_at = now() - interval '29 days 21 hours', expires_at = now() + interval '1 hour'"); // 3 hours left of the 30 days
+      assert.equal(await me(t), 200);
+      s = await sess(t);
+      assert.ok(near(s.e, Number(s.c) + 30 * DAY), `renewed past 30 days from login: ${(s.e - s.c) / DAY} days`);
+    });
+    await test("SEC-04: a session older than 30 days is refused even with a future expiry", async () => {
+      const t = await tokenFor("9300000603");
+      await setSess(t, "created_at = now() - interval '31 days', expires_at = now() + interval '5 days'");
+      assert.equal(await me(t), 401);
+    });
+    await test("SEC-04: renewal writes at most once an hour", async () => {
+      const t = await tokenFor("9300000604");
+      const before = await sess(t);
+      for (let i = 0; i < 3; i++) assert.equal(await me(t), 200);
+      assert.equal(Number((await sess(t)).e), Number(before.e), "the expiry was rewritten within the hour");
+      await setSess(t, "expires_at = now() + interval '7 days' - interval '2 hours'");
+      assert.equal(await me(t), 200);
+      assert.ok(near((await sess(t)).e, Date.now() + 7 * DAY), "not renewed after more than an hour");
+    });
+    await test("SEC-04 transition: a session from before the policy (30-day expiry) moves to the 7-day rule on first use, within 30 days of login", async () => {
+      await stack.restartApi();
+      const t = await tokenFor("9300000605");
+      await setSess(t, "created_at = now() - interval '2 days', expires_at = created_at + interval '30 days'");
+      assert.equal(await me(t), 200, "an old session stopped working");
+      assert.ok(near((await sess(t)).e, Date.now() + 7 * DAY), "not moved to the 7-day rule");
+      const u = await tokenFor("9300000606");
+      await setSess(u, "created_at = now() - interval '25 days', expires_at = created_at + interval '30 days'"); // 5 days left
+      assert.equal(await me(u), 200);
+      const s = await sess(u);
+      assert.ok(near(s.e, Number(s.c) + 30 * DAY), "extended beyond 30 days from login");
+    });
+    await test("SEC-04: Log out of all devices ends this customer's sessions only — never another customer's or CRM staff sessions", async () => {
+      const a1 = await tokenFor("9300000607");
+      const a2 = await tokenFor("9300000607");
+      const b = await tokenFor("9300000608");
+      const [{ id: aId }] = await stack.sql("select id from users where phone = '9300000607'");
+      const staffHash = hashOf(`staff-session-${Date.now()}`);
+      await stack.sql(`insert into sessions (token_hash, user_id, expires_at, kind) values ('${staffHash}', '${aId}', now() + interval '1 day', 'staff')`);
+      assert.equal((await call("POST", "/auth/logout-all", null)).status, 401, "works without a login");
+      assert.equal((await call("POST", "/auth/logout-all", null, a1)).status, 200);
+      assert.deepEqual([await me(a1), await me(a2), await me(b)], [401, 401, 200]);
+      assert.equal((await stack.sql(`select count(*)::int as n from sessions where token_hash = '${staffHash}'`))[0].n, 1, "a staff session was deleted");
+      await stack.sql(`delete from sessions where token_hash = '${staffHash}'`);
+    });
+    await test("SEC-04: a normal logout ends only this device", async () => {
+      await stack.restartApi();
+      const a = await tokenFor("9300000609");
+      const b = await tokenFor("9300000609");
+      assert.equal((await call("POST", "/auth/logout", null, a)).status, 200);
+      assert.deepEqual([await me(a), await me(b)], [401, 200]);
+    });
+    await test("SEC-04: with the database down a valid session gets 503, never 401, and works again afterwards", async () => {
+      const t = await tokenFor("9300000610");
+      await stack.stopDb();
+      try {
+        assert.equal(await me(t), 503);
+      } finally {
+        await stack.startDb();
+      }
+      assert.equal(await me(t), 200);
     });
 
     if (NEEDS_BROWSER) {
@@ -621,6 +706,61 @@ else {
           assert.ok(await p.getByRole("button", { name: /Get my free report/ }).isEnabled(), "form stuck");
           assert.equal(await leadCount("9300000410"), 1);
           assert.deepEqual(p.errors, []);
+          await p.context().close();
+        });
+
+        await test("SEC-04: a device whose session ended elsewhere drops its token on its next API call and shows the logged-out state", async () => {
+          await stack.restartApi();
+          const p = await newPage();
+          await siteLogin(p, "9300000611", { next: HOME }); await offersReady(p);
+          assert.equal((await call("POST", "/auth/logout-all", null, await tokenFor("9300000611"))).status, 200); // from another device
+          await p.locator("li.offer-card").first().getByRole("button", { name: /^Save .* offer$/ }).click(); // an API call with the old token
+          await p.waitForFunction(() => !localStorage.getItem("avodah.token") && !localStorage.getItem("avodah.session"), null, { timeout: 10000 });
+          await p.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Login" }).waitFor();
+          assert.deepEqual(p.errors, []);
+          await p.context().close();
+        });
+
+        await test("SEC-04 (INT-D03 race): a session that ended before the page loads is logged out completely on load", async () => {
+          await stack.restartApi();
+          const p = await newPage();
+          await siteLogin(p, "9300000613");
+          const token = await p.evaluate(() => localStorage.getItem("avodah.token"));
+          await p.evaluate(() => localStorage.setItem("avodah.activity.guest", JSON.stringify({ searches: [{ query: "?q=guest-kept", ts: 1 }] })));
+          await setSess(token, "expires_at = now() - interval '1 minute'"); // ended while the site was closed
+          await p.goto(site.url + "/"); // the first API call during page load answers 401, before the app's listener exists
+          await p.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Login" }).waitFor({ timeout: 15000 });
+          const left = await storage(p);
+          assert.equal(left["avodah.token"], undefined, "token left");
+          assert.equal(left["avodah.session"], undefined, "session entry left");
+          assert.equal(left["avodah.activity.guest"], JSON.stringify({ searches: [{ query: "?q=guest-kept", ts: 1 }] }), "guest activity changed");
+          assert.deepEqual(p.errors, []);
+          await p.context().close();
+        });
+
+        await test("SEC-04: a logged-out visitor is not treated as an ended session", async () => {
+          const p = await newPage();
+          await p.goto(site.url + "/");
+          await p.evaluate(() => localStorage.setItem("avodah.activity.guest", JSON.stringify({ searches: [{ query: "?q=visitor", ts: 1 }] })));
+          await p.reload(); await p.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Login" }).waitFor();
+          assert.equal((await storage(p))["avodah.activity.guest"], JSON.stringify({ searches: [{ query: "?q=visitor", ts: 1 }] }));
+          assert.deepEqual(p.errors, []);
+          await p.context().close();
+        });
+
+        await test("SEC-04: Dashboard → Log out of all devices asks first, then ends every device's session", async () => {
+          await stack.restartApi();
+          const p = await newPage();
+          await siteLogin(p, "9300000612", { next: "/dashboard?tab=profile" });
+          const other = await tokenFor("9300000612");
+          await p.getByRole("button", { name: "Log out of all devices" }).click();
+          await p.getByRole("button", { name: "Cancel" }).last().click(); // asking first: cancelling keeps everyone logged in
+          assert.equal(await me(other), 200);
+          await p.getByRole("button", { name: "Log out of all devices" }).click();
+          await p.getByRole("button", { name: "Yes, log out everywhere" }).click();
+          await p.waitForURL((u) => u.pathname === "/login");
+          assert.equal(await me(other), 401, "the other device is still logged in");
+          assert.equal(await p.evaluate(() => localStorage.getItem("avodah.token")), null);
           await p.context().close();
         });
       } finally {
