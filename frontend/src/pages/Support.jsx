@@ -32,8 +32,9 @@ export default function Support() {
   const root = useRef(null);
 
   const items = useMemo(() => {
-    const s = q.trim().toLowerCase();
-    return ALL.filter((f) => (cat === "all" || f.cat === cat) && (!s || (f.q + f.a).toLowerCase().includes(s)));
+    // Every word must appear, in any order (FSA-18): "home loan documents" finds "What documents are required for a home loan?".
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    return ALL.filter((f) => (cat === "all" || f.cat === cat) && words.every((w) => (f.q + " " + f.a).toLowerCase().includes(w)));
   }, [q, cat]);
 
   useGSAP(

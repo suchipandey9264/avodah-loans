@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { EMPLOYMENT, LOAN_TYPES, loanById } from "../lib/loans";
+import { EMPLOYMENT, LOAN_TYPES } from "../lib/loans";
 import { emi, formatINR, formatShort } from "../lib/emi";
 import { gsap, useGSAP, MOTION_OK, prefersReducedMotion } from "../lib/motion";
 import { Icon, LoanIcon } from "../components/ui";
@@ -375,7 +375,6 @@ function DetailsStep({ type, emp, initial, onSubmit }) {
                 inputMode="numeric"
                 autoComplete="postal-code"
                 placeholder="400001"
-                maxLength={6}
                 value={pincode}
                 onChange={(e) => setPincode(digits(e.target.value).slice(0, 6))}
                 onBlur={() => blur("pincode")}
@@ -439,7 +438,8 @@ export default function Search() {
   const typeId = params.get("type");
   // An unknown ?emp= (old or hand-edited link) counts as not chosen yet.
   const emp = EMPLOYMENT.some((e) => e.id === params.get("emp")) ? params.get("emp") : null;
-  const type = typeId ? loanById(typeId) : null;
+  // An unknown ?type= counts as not chosen yet (loanById would silently fall back to Home Loan, FSA-20).
+  const type = LOAN_TYPES.find((t) => t.id === typeId) ?? null;
   const step = !type ? "type" : !emp ? "employment" : "details";
   const stepIndex = STEPS.findIndex((s) => s.id === step);
 

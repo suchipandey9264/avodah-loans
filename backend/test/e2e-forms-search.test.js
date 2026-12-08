@@ -9,11 +9,7 @@ import { NEEDS_BROWSER, launchBrowser, startPreview, startSite } from "./site.js
 
 const TODO = {
   "UF12": "FSA-21",
-  "UF17": "FSA-22",
-  "UF29": "FSA-19",
-  "UF30": "FSA-20",
-  "US06": "FSA-17",
-  "US11": "FSA-18"
+  "UF17": "FSA-22"
 };
 const OFFLINE = "captcha check needs Cloudflare's test service (TEST_CAPTCHA=off)";
 const SKIP_IF_OFFLINE = captchaOn ? {} : Object.fromEntries([].map((id) => [id, OFFLINE]));
@@ -271,7 +267,9 @@ await ctl("/api/restart");
   await t("UF27", "Search › Details", "Amount above the maximum (₹11 Cr home loan)", "Range error", async () => { await p.goto(BASE + "/search?type=home&emp=salaried"); await p.fill("#f-amount", "110000000"); await p.locator("#f-pincode").click(); ok(/between/.test(await p.locator("#f-amount-help").textContent()), "no error"); });
   await t("UF28", "Search › Details", "Annual income ₹99,999", "'minimum ₹1,00,000' error", async () => { await p.fill("#f-income", "99999"); await p.locator("#f-pincode").click(); ok(/1,00,000/.test(await p.locator("#f-income-help").textContent()), "no error"); });
   await t("UF29", "Search › Details", "Pincode typed with letters 'AB4000C01'", "Only digits kept → 400001", async () => { await p.fill("#f-pincode", "AB4000C01"); ok((await p.inputValue("#f-pincode")) === "400001", await p.inputValue("#f-pincode")); });
-  await t("UF30", "Search", "Link with an unknown loan type (?type=bogus)", "Loan-type step (ask again), not a silent switch to Home Loan", async () => { await p.goto(BASE + "/search?type=bogus"); await wait(800); ok(await p.getByRole("heading", { name: /What kind of loan/ }).count(), `Shows: "${(await p.locator("main h1").first().textContent()).trim()}"`); });
+  await t("UF29b", "Search › Details", "Pincode pasted as '400 001'; then '4000011'", "Both kept as six digits → 400001", async () => { const got = []; for (const v of ["400 001", "4000011"]) { await p.fill("#f-pincode", ""); await p.fill("#f-pincode", v); got.push(await p.inputValue("#f-pincode")); } ok(got.every((v) => v === "400001"), got.join(" / ")); });
+  await t("UF30", "Search", "Link with an unknown loan type (?type=bogus)", "Loan-type step (ask again), not a silent switch to Home Loan", async () => { await p.goto(BASE + "/search?type=bogus"); await p.getByRole("heading", { name: /What kind of loan/ }).waitFor({ timeout: 5000 }).catch(() => {}); ok(await p.getByRole("heading", { name: /What kind of loan/ }).count(), `Shows: "${(await p.locator("main h1").first().textContent()).trim()}"`); });
+  await t("UF30b", "Search", "Link with a valid loan type (?type=car)", "Car loan kept; loan-type step skipped", async () => { await p.goto(BASE + "/search?type=car"); const picked = p.locator("[aria-label='Switch loan type'] button[aria-pressed='true']"); await picked.waitFor(); const asks = await p.getByRole("heading", { name: /What kind of loan/ }).count(); const label = (await picked.textContent()).trim(); ok(!asks && (await picked.count()) === 1 && /car/i.test(label) && /type=car/.test(p.url()), `asks type: ${asks}; picked "${label}"; ${p.url()}`); });
   await t("UF31", "Home › Hero search", "Income with letters; then empty income", "Digits only; no income in the URL when empty", async () => {
     await p.goto(BASE); await p.locator("form.hero-search input").fill("5a0b000"); ok((await p.locator("form.hero-search input").inputValue()).replace(/\D/g, "") === "50000", "letters kept");
     await p.locator("form.hero-search input").fill(""); await p.locator("form.hero-search").getByRole("button", { name: /Search Loan/ }).click(); await p.waitForURL(/\/search/); ok(!new URL(p.url()).searchParams.has("income"), p.url());
@@ -288,6 +286,11 @@ await ctl("/api/restart");
   await t("US06", "Lenders search", "Kind 'HFC' + search 'sbi'", "Empty state that mentions the active filter", async () => {
     await lenders(""); await p.getByRole("button", { name: /^HFC/ }).click(); await lenders("sbi");
     const m = (await p.getByText(/No lender matches/).textContent()).trim(); ok(/HFC/.test(m), `Message: "${m}" (SBI exists under All)`);
+  });
+  await t("US06b", "Lenders search", "Empty HFC + 'sbi' → 'Search all lenders'", "Filter cleared to All, search kept, SBI shown", async () => {
+    await p.getByRole("button", { name: "Search all lenders" }).click(); await wait(250);
+    const all = await p.getByRole("button", { name: /^All/ }).getAttribute("aria-pressed"); const names = await p.locator("main ul li.lender-tile h2").allTextContents();
+    ok(all === "true" && (await p.getByLabel("Search lenders").inputValue()) === "sbi" && names.includes("State Bank of India"), `All pressed: ${all}; results: ${names.join(", ") || "none"}`);
   });
   await t("US07", "Lenders filters", "Pick PSU Bank, open a lender, press Back", "PSU Bank filter still applied", async () => {
     await lenders(""); await p.getByRole("button", { name: /^PSU Bank/ }).click(); await p.locator("main ul li.lender-tile a").first().click();
@@ -317,6 +320,7 @@ await ctl("/api/restart");
   await p.goto(BASE + "/support");
   const answers = async (q) => { await p.fill("#help-search", q); await wait(300); return (await p.locator("main h2[aria-live]").textContent()).trim(); };
   await t("US11", "Support search", "'home loan documents' (words not in this order in the question)", "Finds 'What documents are required for a home loan?'", async () => { const h = await answers("home loan documents"); ok(!/No matching/.test(h), h); });
+  await t("US11b", "Support search", "'home loan zzqx' (one word matches nothing)", "No matching answers (every word must match)", async () => { const h = await answers("home loan zzqx"); ok(/No matching/.test(h), h); });
   await t("US12", "Support search", "'CIBIL' vs 'cibil'", "Same results", async () => { ok((await answers("CIBIL")) .replace(/“.*”/, "") === (await answers("cibil")).replace(/“.*”/, ""), "differ"); });
   await t("US13", "Support search", "Search + category, then clear the search", "AND-combined; clearing restores the category list", async () => { await answers(""); await p.getByRole("button", { name: /Account & login/ }).click(); const a = await answers("otp"); const b = await answers(""); ok(/1 answer/.test(a) && /2 answers/.test(b), `${a} / ${b}`); });
   await t("US14", "Support search", "'<script>alert(1)</script>'", "Shown as plain text, nothing runs", async () => { let dialog = false; p.once("dialog", (d) => { dialog = true; d.dismiss(); }); const h = await answers("<script>alert(1)</script>"); ok(!dialog && h.includes("<script>"), h); });

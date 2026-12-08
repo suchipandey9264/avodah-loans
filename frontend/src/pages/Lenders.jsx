@@ -86,7 +86,12 @@ export default function Lenders() {
             </li>
           ))}
         </ul>
-        {lenders && !list.length && <p className="rounded-3xl border border-dashed border-brand-200 bg-white p-8 text-center text-muted">No lender matches “{q}”.</p>}
+        {lenders && !list.length && (
+          <div className="rounded-3xl border border-dashed border-brand-200 bg-white p-8 text-center text-muted">
+            <p>No lender matches “{q}”{kind !== "all" && <> in <strong className="text-ink">{kind}</strong></>}.</p>
+            {kind !== "all" && <button type="button" onClick={() => setKind("all")} className="btn-primary mt-5">Search all lenders</button>}
+          </div>
+        )}
       </section>
     </div>
   );
