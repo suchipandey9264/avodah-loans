@@ -169,8 +169,17 @@ async function loginWith(next, phone) {
 }
 await t("SC14", "Open redirect", "Log in with next=https://evil.example/phish and next=//evil.example", "Stay on the site", async () => {
   const out = [];
-  for (const [n, ph] of [["https://evil.example/phish", "9000000930"], ["//evil.example", "9000000931"]]) { const p = await loginWith(n, ph); out.push(`${n} → ${p.url()}`); await p.context().close(); }
+  for (const [n, ph] of [["https://evil.example/phish", "9000000930"], ["//evil.example", "9000000931"], ["/\\evil.example", "9000000933"]]) { const p = await loginWith(n, ph); out.push(`${n} → ${p.url()}`); await p.context().close(); }
   ok(out.every((s) => s.includes(new URL(SITE).host)), out.join(" | ")); return out.join(" | ");
+});
+await t("SC14b", "Open redirect", "Log in with next=/support; then, logged in, open /login with hostile next values", "Safe path kept; every hostile value → /dashboard on this site (S10)", async () => {
+  const p = await loginWith("/support", "9000000934"); const out = [`/support → ${new URL(p.url()).pathname}`];
+  const site = new URL(SITE).host; let bad = new URL(p.url()).pathname !== "/support";
+  for (const n of ["//evil.example", "/\\evil.example", "/\\/evil.example", "https://evil.example/x", "javascript:alert(1)", "/\t/evil.example", "dashboard", "/login?next=/support"]) {
+    await p.goto(`${SITE}/login?next=${encodeURIComponent(n)}`); await p.waitForURL((u) => !u.pathname.startsWith("/login"), { timeout: 5000 }).catch(() => {});
+    const u = new URL(p.url()); out.push(`${JSON.stringify(n)} → ${u.host}${u.pathname}`); if (u.host !== site || u.pathname !== "/dashboard") bad = true;
+  }
+  await p.context().close(); ok(!bad, out.join(" | "));
 });
 await t("SC15", "Browser storage", "Log out, then inspect localStorage", "No personal or financial data left behind", async () => {
   const p = await loginWith("/dashboard", "9000000932");

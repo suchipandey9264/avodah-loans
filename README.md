@@ -84,6 +84,11 @@ Older versions kept each customer's copy in `avodah.activity.<phone or email>`. 
 - A device whose session has ended (expired, or logged out everywhere from another device) drops its token and shows the logged-out state on its next API request (any 401).
 - Sessions created before this policy (30-day expiry) stay valid until that expiry — never beyond 30 days from login — and move to the 7-day rule on their first use. No data change or migration is needed.
 - The login token is still kept in browser storage; moving it to an httpOnly cookie is planned as a separate security phase.
+- After login the site only follows a `next` that is a path on this site (starts with `/`, not `//` or `/\`, no control characters, not `/login`); anything else goes to `/dashboard`. A customer who is already logged in and opens `/login` is sent to that same destination.
+
+## Names
+- The website (Login form, every customer form and the API) accepts names made of Unicode letters plus combining marks, so Devanagari and Tamil names work; digits and other symbols are refused, and the Login field drops them as you type.
+- **Known CRM limitation (for the deferred CRM audit):** the CRM's own name rule (`CRM/backend/src/lib/validate.js`, `personName`) allows letters only (`\p{L}`), without combining marks, so it rejects most Devanagari/Tamil names. A name the website saves is stored and shown in the CRM, but the CRM API refuses that same name when staff create or save a record with it, until the CRM rule also allows `\p{M}`. Website and CRM name validation are therefore **not** yet the same.
 
 ## Before launch
 - Lender rates, limits and features in `loans.js` are **sample data** — replace with live data from the API.

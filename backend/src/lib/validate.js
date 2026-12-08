@@ -18,7 +18,8 @@ export const personName = z
   .trim()
   .min(2, "Enter your full name")
   .max(80, { error: "Name is too long", abort: true })
-  .regex(/^[\p{L}][\p{L} .'-]*$/u, "Name can only contain letters, spaces and . ' -");
+  // Letters plus combining marks, so Devanagari/Tamil names (vowel signs, viramas) pass (FSA-21). The CRM's own rule is still letters-only.
+  .regex(/^\p{L}[\p{L}\p{M} .'-]*$/u, "Name can only contain letters, spaces and . ' -");
 export const pan = z.string({ error: "PAN format: ABCDE1234F" }).trim().toUpperCase().regex(/^[A-Z]{5}\d{4}[A-Z]$/, "PAN format: ABCDE1234F");
 export const pincode = z.string({ error: "Enter a valid 6-digit pincode" }).trim().regex(/^[1-9]\d{5}$/, "Enter a valid 6-digit pincode");
 const loanType = z.enum(LOAN_TYPES.map((t) => t.id), { error: "Unknown loan type" });

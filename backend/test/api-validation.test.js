@@ -109,6 +109,13 @@ await c("API-P01", "PATCH /me/profile", "No token", "401", async () => { const r
 await c("API-P02", "PATCH /me/profile", "Bad PAN", "400 field 'pan'", async () => { const r = await patch({ pan: "ABC123" }); is(r, 400); ok(r.json.fields?.pan, r.text); });
 await c("API-P03", "PATCH /me/profile", "Field name with a dot", "400", async () => { const r = await patch({ "a.b": "x" }); is(r, 400); });
 await c("API-P04", "PATCH /me/profile", "Name with digits (R2D2)", "400 field 'name'", async () => { const r = await patch({ name: "R2D2" }); is(r, 400); });
+await c("API-P04b", "PATCH /me/profile", "Devanagari / Tamil names; Devanagari digits; '@'", "Names accepted (200); digits and symbols refused (400, field 'name') — FSA-21", async () => {
+  // The profile route validates the name but keeps the account's own (owned by CRM staff, B-4); storage is checked by UF12c.
+  const out = [];
+  for (const n of ["अनिल कुमार", "முருகன் செல்வம்"]) { const r = await patch({ name: n }); out.push(`${n}: ${r.status}`); if (r.status !== 200) out.push("FAIL"); }
+  for (const n of ["१२३ Ravi", "Ravi@Kumar", "<b>Ravi</b>"]) { const r = await patch({ name: n }); out.push(`${n}: ${r.status}`); if (r.status !== 400 || !r.json.fields?.name) out.push("FAIL"); }
+  ok(!out.includes("FAIL"), out.join(" | "));
+});
 await c("API-P05", "PATCH /me/profile", "Date of birth 'not-a-date'", "400", async () => { const r = await patch({ dob: "not-a-date" }); is(r, 400, "accepted: "); });
 await c("API-P06", "PATCH /me/profile", "Phone 'abc' (email users can add a phone)", "400", async () => { const r = await patch({ phone: "abc" }); is(r, 400, "accepted: "); });
 await c("API-P07", "PATCH /me/profile", "Nested employment.officialEmail 'nope'", "400", async () => { const r = await patch({ employment: { officialEmail: "nope", monthlySalary: "-5" } }); is(r, 400, "accepted: "); });

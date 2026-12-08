@@ -8,8 +8,6 @@ import { CAPTCHA, NEEDS_CRM, captchaOn, makeCheck, ok, startStack, wait, within 
 import { NEEDS_BROWSER, launchBrowser, startPreview, startSite } from "./site.js";
 
 const TODO = {
-  "UF12": "FSA-21",
-  "UF17": "FSA-22"
 };
 const OFFLINE = "captcha check needs Cloudflare's test service (TEST_CAPTCHA=off)";
 const SKIP_IF_OFFLINE = captchaOn ? {} : Object.fromEntries([].map((id) => [id, OFFLINE]));
@@ -152,6 +150,10 @@ await ctl("/api/restart");
   const p = await newPage();
   await p.goto(BASE + "/login");
   await t("UF12", "Login form", "Type name 'José D'Souza'", "Kept as typed (other forms accept accented names)", async () => { await p.fill("#l-name", ""); await p.locator("#l-name").pressSequentially("José D'Souza"); const v = await p.inputValue("#l-name"); ok(v === "José D'Souza", `Field shows "${v}"`); });
+  await t("UF12b", "Login form", "Type 'अनिल कुमार', 'முருகன்', then 'Asha3 Rao!<'", "Indic names kept as typed; digits and symbols dropped → 'Asha Rao' (FSA-21)", async () => {
+    const got = []; for (const v of ["अनिल कुमार", "முருகன்", "Asha3 Rao!<"]) { await p.fill("#l-name", ""); await p.locator("#l-name").pressSequentially(v); got.push(await p.inputValue("#l-name")); }
+    ok(got[0] === "अनिल कुमार" && got[1] === "முருகன்" && got[2] === "Asha Rao", got.join(" | "));
+  });
   await t("UF13", "Login form", "Paste '+91 98765-43210' in mobile", "Normalised to 9876543210", async () => { await p.fill("#l-contact", "+91 98765-43210"); ok((await p.inputValue("#l-contact")) === "9876543210", await p.inputValue("#l-contact")); });
   await t("UF14", "Login form", "Email ' Name@Example.com ' sent to API", "Spaces removed, lower-cased", async () => {
     await p.getByRole("radio", { name: /Email address/ }).click(); await p.fill("#l-name", "Asha Rao"); await p.fill("#l-contact", " Name@Example.com ");
@@ -191,6 +193,19 @@ await ctl("/api/otp-demo/on");
   await t("UF17", "Login page", "Open /login while already logged in", "Sent to the dashboard (or told you're logged in)", async () => {
     await login(p, "9876500123", "Asha Rao"); await p.goto(BASE + "/login"); await wait(800);
     ok(!p.url().includes("/login") || (await p.getByText(/already logged in/i).count()), "Login form shown again to a logged-in user");
+  });
+  await t("UF17b", "Login page", "Logged in; open /login?next=/support, then /login with no next", "Sent to /support, then to /dashboard", async () => {
+    const got = [];
+    for (const q of ["?next=" + encodeURIComponent("/support"), ""]) { await p.goto(BASE + "/login" + q); await p.waitForURL((u) => !u.pathname.startsWith("/login")).catch(() => {}); got.push(new URL(p.url()).pathname); }
+    ok(got[0] === "/support" && got[1] === "/dashboard", got.join(" , "));
+  });
+  await p.context().close();
+}
+{
+  const p = await newPage();
+  await t("UF12c", "Login", "Log in as a new customer named 'அருண் குமார்' (Tamil)", "Logged in; name stored exactly as typed (FSA-21)", async () => {
+    await login(p, "9876500124", "அருண் குமார்"); const [u] = await sql("select name from users where phone = '9876500124'");
+    ok(u?.name === "அருண் குமார்", `stored "${u?.name}"`);
   });
   await p.context().close();
 }
