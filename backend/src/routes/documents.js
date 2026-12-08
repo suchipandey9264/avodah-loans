@@ -24,6 +24,16 @@ export function sniff(buf) {
 export const cleanName = (s) =>
   (String(s ?? "").split(/[\\/]/).pop().trim().replace(/[^\w.\- ()]/g, "_").slice(-120)) || "document";
 
+const EXT = { "application/pdf": [".pdf"], "image/jpeg": [".jpg", ".jpeg"], "image/png": [".png"] };
+/** The cleaned name, ending with an extension that matches the detected type (SEC-09): "x.html" holding a PDF is stored as "x.pdf". */
+export function storedName(s, mime) {
+  const name = cleanName(s);
+  const exts = EXT[mime];
+  if (exts.some((e) => name.toLowerCase().endsWith(e))) return name;
+  const base = name.replace(/\.[^.]*$/, "") || "document";
+  return base.slice(0, 120 - exts[0].length) + exts[0];
+}
+
 const meta = {
   id: documents.id, kind: documents.docType, name: documents.fileName, mime: documents.mimeType, size: documents.sizeBytes,
   status: documents.status, note: documents.note, createdAt: documents.createdAt,
@@ -55,7 +65,7 @@ r.post("/me/documents", requireUser, express.raw({ type: () => true, limit: MAX_
   const [dup] = await db.select({ id: documents.id }).from(documents).where(and(live, eq(documents.sha256, sha256))).limit(1);
   if (dup) throw new HttpError(409, "You’ve already uploaded this exact file");
 
-  const fileName = cleanName(req.query.name);
+  const fileName = storedName(req.query.name, mime);
   const doc = await db.transaction(async (tx) => {
     const [row] = await tx.insert(documents)
       .values({ customerId: req.user.id, docType: kind, fileName, mimeType: mime, sizeBytes: data.length, sha256, content: data, uploadedBy: req.user.id })

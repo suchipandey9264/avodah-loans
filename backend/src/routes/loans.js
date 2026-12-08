@@ -1,7 +1,7 @@
 import { and, asc, eq, sql } from "drizzle-orm";
 import { Router } from "express";
 import { DOCUMENTS, ELIGIBILITY, EMPLOYMENT, LENDER_KINDS, LOAN_TYPES, getOffers } from "../data/loans.js";
-import { emi } from "../lib/emi.js";
+import { emi, formatShort } from "../lib/emi.js";
 import { HttpError } from "../lib/http.js";
 import { EMAIL_RE, emiBody, offersQuery, parse } from "../lib/validate.js";
 import { lenders } from "../db/schema.js";
@@ -76,7 +76,7 @@ r.get("/offers", async (req, res) => {
   const q = parse(offersQuery, req.query);
   const type = LOAN_TYPES.find((t) => t.id === q.type);
   const { amount, tenure, income: annualIncome } = q;
-  if (!(amount >= type.min && amount <= type.max)) throw new HttpError(400, `Amount must be between ${type.min} and ${type.max}`, { fields: { amount: "Out of range" } });
+  if (!(amount >= type.min && amount <= type.max)) throw new HttpError(400, `Amount must be between ${formatShort(type.min)} and ${formatShort(type.max)}`, { fields: { amount: "Out of range" } });
   // Only the tenures the website offers for this loan type (same rule as its search and offers pages, FSA-11).
   if (!type.tenures.includes(tenure)) throw new HttpError(400, `Tenure must be one of ${type.tenures.join(", ")} years for a ${type.label.toLowerCase()}`, { fields: { tenure: "Not offered" } });
 

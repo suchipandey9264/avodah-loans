@@ -7,9 +7,7 @@ import { createHash } from "node:crypto";
 import { CAPTCHA, NEEDS_CRM, captchaOn, makeCheck, ok, startStack, wait, within } from "./harness.js";
 
 const TODO = {
-  "API-C12": "FSA-10",
-  "API-G02": "FSA-15",
-  "API-D08": "FSA-14"
+  "API-G02": "FSA-15"
 };
 const OFFLINE = "captcha check needs Cloudflare's test service (TEST_CAPTCHA=off)";
 const SKIP_IF_OFFLINE = captchaOn ? {} : Object.fromEntries(["API-A05","API-L04"].map((id) => [id, OFFLINE]));
@@ -152,6 +150,14 @@ await c("API-D05", "POST /me/documents", "File over 5 MB", "413 'Files must be 5
 await c("API-D06", "POST /me/documents", "Valid PNG; path in the name", "201; folders stripped from the name", async () => { const r = await up("kind=pan&name=" + encodeURIComponent("../../etc/pan.png"), PNG); ok(r.status === 201 && r.json.name === "pan.png" && r.json.status === "uploaded", JSON.stringify(r.json)); docId = r.json.id; });
 await c("API-D07", "POST /me/documents", "Exact same file again", "409", async () => { const r = await up("kind=pan&name=again.png", PNG); ok(r.status === 409, `${r.status}`); });
 await c("API-D08", "POST /me/documents", "No file name given", "Saved with a usable name (keeps an extension)", async () => { const r = await up("kind=photo", Buffer.concat([PNG, Buffer.from([1])])); ok(r.status === 201 && /\.\w+$/.test(r.json.name), `name "${r.json?.name}"`); });
+await c("API-D08b", "POST /me/documents", "Name's extension doesn't match the content (SEC-09)", "Stored with the real type's extension; matching .pdf / .jpeg kept", async () => {
+  const PDF = Buffer.from("%PDF-1.4\nsec09");
+  const JPG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x53, 0x09]);
+  const cases = [["x.html", PDF, "x.pdf"], ["", Buffer.concat([PDF, Buffer.from([1])]), "document.pdf"], ["pan.pdf", Buffer.concat([PDF, Buffer.from([2])]), "pan.pdf"], ["photo.jpeg", JPG, "photo.jpeg"], ["photo.png", Buffer.concat([JPG, Buffer.from([1])]), "photo.jpg"]];
+  const got = [];
+  for (const [name, buf] of cases) { const r = await up(`kind=other${name ? "&name=" + encodeURIComponent(name) : ""}`, buf); got.push(r.status === 201 ? r.json.name : `HTTP ${r.status}`); if (r.status === 201) await call("DELETE", `/me/documents/${r.json.id}`, { token: A.token }); }
+  ok(got.every((n, i) => n === cases[i][2]), got.join(", "));
+});
 await c("API-D09", "GET /me/documents/:id", "Own file", "200, real type, nosniff, no-store", async () => { const r = await fetch(`${API}/me/documents/${docId}`, { headers: { Authorization: `Bearer ${A.token}` } }); ok(r.status === 200 && r.headers.get("content-type") === "image/png" && r.headers.get("x-content-type-options") === "nosniff" && /no-store/.test(r.headers.get("cache-control")), `${r.status} ${r.headers.get("content-type")}`); });
 await c("API-D10", "GET/DELETE /me/documents/:id", "Another customer's file id", "404 for both (no access)", async () => { const g = await fetch(`${API}/me/documents/${docId}`, { headers: { Authorization: `Bearer ${B.token}` } }); const d = await fetch(`${API}/me/documents/${docId}`, { method: "DELETE", headers: { Authorization: `Bearer ${B.token}` } }); ok(g.status === 404 && d.status === 404, `${g.status}/${d.status}`); });
 await c("API-D11", "GET /me/documents/:id", "Malformed id", "400", async () => { const r = await call("GET", "/me/documents/not-a-uuid", { token: A.token }); is(r, 400); });
