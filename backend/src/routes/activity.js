@@ -270,11 +270,24 @@ const validLead = (schema) => (req, _res, next) => {
   next();
 };
 
+// The CRM's open lead statuses (CRM/backend/src/crm/leads.js OPEN): one open lead per phone number, whatever the form (I5).
+const OPEN_LEAD = ["new", "contacted", "interested", "docs_pending", "qualified"];
+const DUPLICATE_LEAD = "We already have an open request associated with this number. Please wait for our team to follow up. There's no need to submit another request.";
+const DUPLICATE_CREDIT = `${DUPLICATE_LEAD} You can discuss your credit-report request with the advisor handling your existing enquiry.`;
+
 function lead(kind, list) {
   return async (req, res) => {
     const { name, phone, email, message, ...details } = req.lead;
     // One transaction: if the activity entry fails, the lead isn't saved either, so a retry can't duplicate it (INT-08).
     await db.transaction(async (tx) => {
+      // One website request per number at a time, then the CRM's rule: no second open (not converted/lost/deleted) lead.
+      // status and deleted_at are CRM-owned columns: read through to_jsonb. The refusal says nothing about the existing lead.
+      // shortcut: CRM staff creating a lead at the same moment don't take this lock; a CRM-owned unique index would close that.
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`lead:${phone}`}))`);
+      const { rows } = await tx.execute(sql`select 1 from ${leads} where ${leads.phone} = ${phone}
+        and to_jsonb(${leads}) ->> 'deleted_at' is null
+        and coalesce(to_jsonb(${leads}) ->> 'status', 'new') in (${sql.join(OPEN_LEAD.map((st) => sql`${st}`), sql`, `)}) limit 1`);
+      if (rows.length) throw new HttpError(409, kind === "credit-report" ? DUPLICATE_CREDIT : DUPLICATE_LEAD);
       await tx.insert(leads).values({ kind, name, phone, email, message, details, userId: req.user?.id });
       if (req.user) await pushItem(req.user.id, list, { name, ts: Date.now() }, tx);
     });
