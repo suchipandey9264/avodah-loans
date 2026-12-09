@@ -55,7 +55,7 @@ The frontend client for all of these is `frontend/src/lib/api.js`. The pages sti
 | `/dashboard` | Logged-in dashboard: overview tiles, applications + status, saved offers, search history, requests, profile |
 | `/lenders` | Directory of all lenders, filterable by PVT Bank / PSU Bank / HFC / NBFC |
 | `/lenders/:id` | One page per lender: rates per loan type, EMI estimate, rate card, eligibility, documents, previous/next lender |
-| `/login` | Mobile + OTP login (demo — any 6 digits) |
+| `/login` | Mobile + OTP login (any 6 digits only in development demo mode; codes are not delivered yet — see "Before launch") |
 | `/emi-calculator` | EMI calculator + formula |
 | `/credit-score` | Interactive score gauge + free report request form |
 | `/support` | Searchable help centre, contact options, callback form |
@@ -65,7 +65,7 @@ Every step lives in the URL, so the browser back button and shared links work.
 ## Where things live
 - `frontend/src/lib/loans.js` – loan types, employment types, **lender catalogue and offer matching** (`getOffers`)
 - `frontend/src/lib/content.js` – marketing copy, FAQs, testimonials, contact details
-- `frontend/src/lib/auth.jsx` – front-end-only session (replace with real OTP auth)
+- `frontend/src/lib/auth.jsx` – the customer session: after the backend OTP login (`/api/auth/verify`) it keeps the backend-issued token (stored by `lib/api.js`, sent as `Authorization: Bearer`), checks it with `/api/auth/me` on page load and logs out on a 401. Codes are not delivered yet (see "Before launch"); the only tokenless session is the offline demo login under `npm run dev`
 - `frontend/src/lib/activity.js` – per-user activity log behind the dashboard (stored in this browser; replace with API)
 - `frontend/src/lib/motion.js` – GSAP + Lenis setup; `src/lib/emi.js` – EMI maths
 - `frontend/src/pages/` – one file per route; `src/components/` – shared sections
@@ -99,9 +99,81 @@ Older versions kept each customer's copy in `avodah.activity.<phone or email>`. 
 - **Guest limitation:** a request sent while logged out has no `user_id`, so it never appears on a dashboard, even after the customer logs in with the same number. It still reaches the CRM as a lead.
 - **CRM-column dependency:** `ref`, `status` and `deleted_at` are added to `leads` by the CRM's migrations, so the website reads them null-safely (`to_jsonb(leads) ->> …`; a missing status counts as `new`). If the CRM renames them, statuses would show as New request and deleted leads would no longer be hidden — the F10 tests in `backend/test/phase3-crm.test.js` cover the current columns.
 
+## Deployment & Releases
+
+### Architecture
+- Two **Render** services, both deployed from the `main` branch of this GitHub repo:
+  - **Frontend** — static site built from `frontend/` (Vite). Auto-deploy: **On Commit** (verified).
+  - **Backend** — Node web service for the Express API in `backend/`. Auto-deploy mode: **not recorded** — check it in Render and record it here.
+- The PostgreSQL database is **shared with the CRM**, whose repo owns the schema (see "Database migrations" below).
+- In production the frontend calls the API at `VITE_API_URL` (`frontend/src/lib/api.js`); the `/api` proxy in `vite.config.js` is for local development only.
+
+### Branches and deploys
+- Work on a `fix/**` (or feature) branch → open a pull request into `main` → merge. **Merging into `main` releases the frontend**: it redeploys automatically on that commit.
+- `main` is protected by a GitHub ruleset: pull requests only, the **Lint, build and unit tests** check must pass, the branch must be up to date, no force-pushes or deletion. Never push work straight to `main`.
+
+### Deployment order
+The frontend and backend are separate Render services and can go live at different times, so a release is briefly a mix of old and new code. Keep API changes **backward-compatible** across one release (add fields or endpoints before the frontend uses them; remove old ones only in a later release).
+- **Backend auto-deploys from `main`:** both services start deploying on merge, and the frontend (a static build) usually finishes first. Merge only changes where the new frontend still works with the old API; otherwise ship the backend change in an earlier pull request.
+- **Backend deploys manually:** only ever deploy from `main`. Merge the approved backend change through the normal pull request first, deploy the backend from `main`, and check `/api/health` and that the current frontend still works with it. Then merge the compatible frontend change through its own pull request — that merge releases the frontend. Redeploy the backend only when a merge contains backend changes and the deployed backend is not already running the commit that includes them; a frontend-only merge needs no backend deploy.
+- The backend's actual Render Auto-Deploy behaviour is **unverified** — which of the two cases above applies is only known once its settings are checked in Render.
+
+### Render service settings
+Exact Render settings are **not recorded in this repo** — read them from the Render dashboard and fill in this table. The repo's scripts, for reference: frontend build `npm run build` (`vite build`, output in `frontend/dist`); backend start `npm start` (`node --env-file-if-exists=.env src/server.js`).
+
+| Setting | Frontend (static site) | Backend (web service) |
+| --- | --- | --- |
+| Branch | `main` | `main` |
+| Auto-deploy | On Commit (verified) | not recorded |
+| Root directory | not recorded | not recorded |
+| Build command | not recorded | not recorded |
+| Publish directory / start command | not recorded | not recorded |
+| Node.js version | not recorded | not recorded |
+
+- **Node.js 22.13 or newer; Node 24 recommended** (CI uses 24). Vite 8 needs 22.12+, ESLint 22.13+, and the backend scripts' `--env-file-if-exists` 22.9+. The repo does not pin a version, so set it on Render.
+- **SPA rewrite:** the site uses client-side routes (`/offers`, `/dashboard`, …), so the frontend static site needs a rewrite rule **`/*` → `/index.html`**, or opening such a page directly returns 404. *Its configuration on Render is not recorded/verified.*
+
+### Environment variables (names only — values live in Render, never in git)
+- **Backend:** `DATABASE_URL`, `NODE_ENV` (`production`), `CORS_ORIGIN`, `OTP_DEMO` (`false`), `TURNSTILE_SECRET_KEY`, `TRUST_PROXY`; optional `PORT` (Render sets it) and `PG_POOL_MAX` (default 10). Rules for their values: see "Before launch".
+- **Frontend:** `VITE_API_URL` (the backend's public URL), `VITE_TURNSTILE_SITE_KEY`.
+- `VITE_*` values are **baked into the bundle at build time**: a change takes effect only after a new frontend build/deploy, and that build uses whatever code is on `main` at the time.
+- Backend variables are read by the **currently deployed** code: adding, removing or renaming one (and the restart Render may do when you save) affects the running release. Removing or renaming a variable the deployed code needs can stop it from starting. No environment-variable change is automatically safe — check which code will read it.
+- Every origin the frontend is served from must be listed in the backend's `CORS_ORIGIN`.
+
+### CI and quality checks
+- `.github/workflows/ci.yml` runs on pull requests into `main` and on pushes to `main` and `fix/**`: `npm ci` (both apps) → lint (frontend, backend) → frontend build → backend `npm run test:unit`. It never deploys and uses no secrets.
+- CI does **not** run the full regression or the CRM-dependent suites (API, browser and integration checks). Run it locally before merging: `npm --prefix backend test` (needs the CRM repo checked out beside this one and Chrome installed; it uses throwaway in-memory databases, never Neon). It is meaningful only when that sibling CRM checkout is at the commit of the CRM version you are testing against (normally the one in production).
+- Locally: `npm run lint` (both apps), `npm run build`.
+
+### Database migrations
+- The server **does not migrate on start** (`backend/src/lib/db.js`). A deploy therefore leaves the schema alone **only if** the Render build, start and pre-deploy commands run no migrations (`db:migrate`), no `seed` and no database-changing Drizzle Kit command (`drizzle-kit push`/`migrate`). Those Render commands are not yet verified (see "Render service settings").
+- `npm --prefix backend run db:generate` (`drizzle-kit generate`) writes new SQL migration files into `backend/drizzle/` from `backend/src/db/schema.js`. It does not touch the database.
+- `npm --prefix backend run db:migrate` (`src/scripts/migrate.js`) applies pending migrations from `backend/drizzle/` to whatever `DATABASE_URL` points at.
+- **The CRM repo owns the shared schema.** Generating migrations, committing generated migration files, or applying migrations — and running `seed` against the shared/production database — all require the CRM schema owner's approval. Schema changes ship from the CRM repo, before the website release that needs them.
+
+### Pre-release checklist (before merging into `main`)
+1. Full regression passes locally on the final commit, with `../CRM` at the CRM version in production: `npm --prefix backend test` — 0 failures, no unexpectedly skipped suites.
+2. `npm run lint` and `npm run build` pass.
+3. The pull request into `main` is reviewed, the **Lint, build and unit tests** check is green and the branch is up to date.
+4. Any schema change was already applied by the CRM owner; no website migration is needed (or it was approved).
+5. Environment-variable changes are planned: add new ones before the merge only if the currently deployed code tolerates them; remove or rename old ones only after no deployed code reads them (see "Environment variables").
+6. The deployment order is planned (see "Deployment order"), and frontend/backend changes that depend on each other (e.g. captcha actions, API fields) stay backward-compatible while the two services deploy at different times.
+
+### Post-deployment verification
+1. Every Render deploy triggered for this release (the frontend, plus the backend if it was deployed) finished successfully.
+2. `GET <backend URL>/api/health` returns `{"ok":true,"db":true}` (503 means the database is unreachable).
+3. On the live site: the home page loads, a direct link such as `/dashboard` loads (SPA rewrite), and the login and callback forms render with the captcha. Do **not** submit the callback or credit-report form: each submission creates a real lead in the shared CRM database. Do not expect a working login either: OTP codes are not delivered yet (see "Before launch").
+
+### Rollback
+1. In the Render dashboard, open the affected service's deploy history and roll back to the last known-good deploy. Roll back both services when the release touched both.
+2. A service rollback restores code only: it does **not** undo environment-variable changes or shared CRM database schema changes. Revert environment variables by hand if the release changed them; schema questions go to the CRM schema owner — never roll back the database from this repo.
+3. Then fix `main` with a revert pull request (same checks as any release), so the next auto-deploy does not ship the bad commit again. Check the service's auto-deploy setting after a rollback, and make sure it is on again once `main` is fixed.
+4. Re-run the post-deployment checks. Never fix forward directly on production.
+
 ## Before launch
-- Lender rates, limits and features in `loans.js` are **sample data** — replace with live data from the API.
+- **OTP delivery is not implemented** (`backend/src/routes/auth.js`, TODO in `POST /api/auth/otp`): codes are generated, stored hashed with a 5-minute expiry, rate-limited and verified, but never sent by SMS or email — so customers cannot log in in production yet. Demo mode (any 6 digits, code shown on screen) works only under `npm run dev`.
+- Lenders (rates, limits, products) come from the shared `lenders` table managed in the CRM. Only the loan types' "from" rates in `frontend/src/lib/loans.js` are indicative sample figures — confirm or replace them.
 - Phone/email in `CONTACT` are placeholders from the reference repo.
 - Login OTP, callback, credit report and "Apply" go to the backend. Logged-in customers' searches, saved offers, comparisons and requests are kept on the server too (see "Browser data migration").
-- Production `.env`: `NODE_ENV=production`, `OTP_DEMO=false` (the server refuses to start with `OTP_DEMO=true` outside `npm run dev`), `TRUST_PROXY=1` behind Render/Nginx, and your real `TURNSTILE_SECRET_KEY` (outside `npm run dev` the server refuses to start without one, or with a `1x0000…` test key). `CORS_ORIGIN` must list every origin the site is served from (e.g. both `https://avodahloans.com` and `https://www.avodahloans.com`): captcha tokens are checked against those hostnames, and the server refuses to start if it names only localhost. Deploy the frontend together with the API: captcha tokens carry a per-form action the API checks.
-- The hero photo is hot-linked from Unsplash; download it into `public/` (or use your own) for production.
+- Production `.env`: `NODE_ENV=production`, `OTP_DEMO=false` (the server refuses to start with `OTP_DEMO=true` outside `npm run dev`), `TRUST_PROXY=1` behind Render/Nginx, and your real `TURNSTILE_SECRET_KEY` (outside `npm run dev` the server refuses to start without one, or with a `1x0000…` test key). `CORS_ORIGIN` must list every origin the site is served from (e.g. both `https://avodahloans.com` and `https://www.avodahloans.com`): captcha tokens are checked against those hostnames, and the server refuses to start if it names only localhost. Release dependent frontend and API changes in a compatible order (see "Deployment order"): captcha tokens carry a per-form action the API checks.
+- The hero photos are local files in `frontend/public/hero/card/` (one `.webp` per loan type, referenced from `frontend/src/components/HomeHero.jsx`). Their licence is not recorded in this repo — confirm it before launch.
