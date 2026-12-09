@@ -1,0 +1,58 @@
+# Lint, build and unit tests on every push to main / fix/** and every pull request into main.
+# The full regression (npm test) needs the separate CRM repo and Chrome, so it is still run locally before each commit.
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main, "fix/**"]
+
+permissions:
+  contents: read
+
+# A newer run for the same branch or pull request cancels the older one.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Lint, build and unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            backend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+        working-directory: frontend
+
+      - name: Install backend dependencies
+        run: npm ci
+        working-directory: backend
+
+      # Lint errors fail the run; warnings (the React Refresh hot-reload hints) are only shown.
+      - name: Lint frontend
+        run: npm run lint
+        working-directory: frontend
+
+      - name: Lint backend
+        run: npm run lint
+        working-directory: backend
+
+      - name: Build frontend
+        run: npm run build
+        working-directory: frontend
+
+      - name: Backend unit tests
+        run: npm run test:unit
+        working-directory: backend
