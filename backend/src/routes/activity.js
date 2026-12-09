@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
-import { and, count, desc, eq, getTableColumns, notInArray, sql } from "drizzle-orm";
+import { and, count, desc, eq, getTableColumns, inArray, notInArray, sql } from "drizzle-orm";
 import { Router } from "express";
 import { LOAN_TYPES } from "../data/loans.js";
-import { ACTIVITY_LISTS, activities, applications, leads, lenders, users } from "../db/schema.js";
+import { ACTIVITY_LISTS, LEAD_KINDS, activities, applications, leads, lenders, users } from "../db/schema.js";
 import { requireCaptcha } from "../lib/captcha.js";
 import { db } from "../lib/db.js";
 import { emi as emiFn, formatShort } from "../lib/emi.js";
@@ -31,14 +31,28 @@ const userApplications = (userId) =>
   db.select({ ...getTableColumns(applications), stage: sql`to_jsonb(${applications}) ->> 'stage'` })
     .from(applications).where(eq(applications.userId, userId)).orderBy(desc(applications.createdAt));
 
+// The customer's own website-form requests with their CRM status (F10): only leads linked to this account (never matched
+// by phone, so guest requests stay out), never deleted ones, newest 50. kind/name/user_id/created_at are base columns;
+// ref/status/deleted_at come from the CRM's migrations, so they're read through to_jsonb (null-safe, like `stage`).
+// Only what the customer needs is returned — no phone, email, details (PAN), owner, lost reason or notes.
+const userRequests = (userId) =>
+  db.select({
+    ref: sql`to_jsonb(${leads}) ->> 'ref'`, kind: leads.kind, name: leads.name,
+    status: sql`coalesce(to_jsonb(${leads}) ->> 'status', 'new')`, createdAt: leads.createdAt,
+  }).from(leads)
+    .where(and(eq(leads.userId, userId), inArray(leads.kind, LEAD_KINDS), sql`to_jsonb(${leads}) ->> 'deleted_at' is null`))
+    .orderBy(desc(leads.createdAt)).limit(50);
+
 async function dashboard(userId) {
-  const [[act], apps, [user]] = await Promise.all([
+  const [[act], apps, [user], reqs] = await Promise.all([
     db.select().from(activities).where(eq(activities.userId, userId)).limit(1),
     userApplications(userId),
     db.select({ profile: users.profile }).from(users).where(eq(users.id, userId)).limit(1),
+    userRequests(userId),
   ]);
   const out = Object.fromEntries(ACTIVITY_LISTS.map((k) => [k, act?.[k] ?? []]));
-  return { ...out, applications: apps.map(toApp), profile: user?.profile ?? {} };
+  const requests = reqs.map(({ createdAt, ...r }) => ({ ...r, ts: new Date(createdAt).getTime() }));
+  return { ...out, applications: apps.map(toApp), profile: user?.profile ?? {}, requests };
 }
 
 // Newest items kept per list (the website's own limits; older ones drop off).

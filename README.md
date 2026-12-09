@@ -92,6 +92,13 @@ Older versions kept each customer's copy in `avodah.activity.<phone or email>`. 
 - The website (Login form, every customer form and the API) accepts names made of Unicode letters plus combining marks, so Devanagari and Tamil names work; digits and other symbols are refused, and the Login field drops them as you type.
 - **Known CRM limitation (for the deferred CRM audit):** the CRM's own name rule (`CRM/backend/src/lib/validate.js`, `personName`) allows letters only (`\p{L}`), without combining marks, so it rejects most Devanagari/Tamil names. A name the website saves is stored and shown in the CRM, but the CRM API refuses that same name when staff create or save a record with it, until the CRM rule also allows `\p{M}`. Website and CRM name validation are therefore **not** yet the same.
 
+## Request status (Dashboard → Requests)
+- A logged-in customer sees their callback and credit-report requests with the status CRM staff set, newest 50 first (`requests` in `GET /api/me/activity`): `new` → New request, `contacted` → Contacted, `interested` → Interested, `docs_pending` → Documents pending, `qualified` → Qualified, `converted` → Converted, `lost` → Request closed. A status the CRM adds later shows as **In progress**.
+- Only leads linked to that account (`leads.user_id`) are shown — never matched by phone number. Leads deleted in the CRM and leads CRM staff added themselves (`kind = 'crm'`) are not shown. The API returns only reference, kind, name, status and date: never the phone, email, details (PAN, consent), owner, lost reason or notes.
+- **Clear activity** clears searches, saved offers and comparisons only; requests stay, with their status.
+- **Guest limitation:** a request sent while logged out has no `user_id`, so it never appears on a dashboard, even after the customer logs in with the same number. It still reaches the CRM as a lead.
+- **CRM-column dependency:** `ref`, `status` and `deleted_at` are added to `leads` by the CRM's migrations, so the website reads them null-safely (`to_jsonb(leads) ->> …`; a missing status counts as `new`). If the CRM renames them, statuses would show as New request and deleted leads would no longer be hidden — the F10 tests in `backend/test/phase3-crm.test.js` cover the current columns.
+
 ## Before launch
 - Lender rates, limits and features in `loans.js` are **sample data** — replace with live data from the API.
 - Phone/email in `CONTACT` are placeholders from the reference repo.

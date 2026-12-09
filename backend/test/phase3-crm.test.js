@@ -275,6 +275,49 @@ else {
       assert.equal((await callback("9300000409")).status, 429);
     });
 
+    /* ---------- 4.6: request status on the dashboard (F10) — API ---------- */
+    const userIdOf = async (phone) => (await stack.sql(`select id from users where phone = '${phone}'`))[0].id;
+    /** Inserts a lead straight into the throwaway database (the CRM's columns included), as CRM staff or the forms would leave it. */
+    const lit = (v) => (v instanceof Date ? `'${v.toISOString()}'` : typeof v === "object" ? `'${JSON.stringify(v)}'::jsonb` : `'${String(v).replace(/'/g, "''")}'`);
+    const addLead = (cols) => {
+      const c = { kind: "callback", phone: "9300000799", details: {}, ...cols };
+      return stack.sql(`insert into leads (${Object.keys(c).join(", ")}) values (${Object.values(c).map(lit).join(", ")})`);
+    };
+
+    await test("F10: the dashboard lists only the customer's own website requests — newest first, CRM status, no private fields", async () => {
+      await stack.restartApi();
+      const t = await tokenFor("9300000701"), other = await tokenFor("9300000702");
+      const uid = await userIdOf("9300000701"), theirUid = await userIdOf("9300000702");
+      assert.equal((await call("POST", "/leads/callback", { captchaToken: CAPTCHA, name: "Own Callback", phone: "9300000701" }, t)).status, 201); // linked by the form
+      await addLead({ kind: "credit-report", name: "Own Credit", phone: "9300000701", user_id: uid, status: "contacted", details: { pan: "ABCDE1234F", consent: true }, created_at: new Date(Date.now() + 60e3) });
+      await addLead({ kind: "crm", name: "Staff Lead", phone: "9300000701", user_id: uid, status: "qualified" }); // added in the CRM: not shown
+      await addLead({ name: "Deleted Lead", phone: "9300000701", user_id: uid, deleted_at: new Date() }); // deleted in the CRM: not shown
+      await addLead({ name: "Guest Lead", phone: "9300000701" }); // a guest request on the same number: never matched by phone
+      await addLead({ name: "Their Lead", phone: "9300000702", user_id: theirUid, status: "lost" });
+      const mine = (await activity(t)).requests;
+      assert.deepEqual(mine.map((r) => [r.kind, r.name, r.status]), [["credit-report", "Own Credit", "contacted"], ["callback", "Own Callback", "new"]]);
+      for (const r of mine) assert.deepEqual(Object.keys(r).sort(), ["kind", "name", "ref", "status", "ts"]);
+      assert.ok(mine.every((r) => /^L-\d+$/.test(r.ref) && Number.isFinite(r.ts)), JSON.stringify(mine));
+      assert.doesNotMatch(JSON.stringify(mine), /9300000701|ABCDE1234F|pan|consent|owner|lost_reason/);
+      assert.deepEqual((await activity(other)).requests.map((r) => [r.name, r.status]), [["Their Lead", "lost"]]);
+    });
+
+    await test("F10: at most the newest 50 requests are returned", async () => {
+      const t = await tokenFor("9300000703"); const uid = await userIdOf("9300000703");
+      await stack.sql(`insert into leads (kind, name, phone, user_id, created_at) select 'callback', 'Bulk ' || i, '9300000703', '${uid}', now() - (i || ' minutes')::interval from generate_series(1, 55) i`);
+      const list = (await activity(t)).requests;
+      assert.equal(list.length, 50);
+      assert.deepEqual([list[0].name, list[49].name], ["Bulk 1", "Bulk 50"]);
+    });
+
+    await test("F10: Clear activity keeps the customer's requests and their status", async () => {
+      const t = await tokenFor("9300000701");
+      assert.equal((await call("DELETE", "/me/activity", null, t)).status, 200);
+      const a = await activity(t);
+      assert.deepEqual(a.callbacks, []); // the activity copy is cleared as before
+      assert.deepEqual(a.requests.map((r) => [r.name, r.status]), [["Own Credit", "contacted"], ["Own Callback", "new"]]);
+    });
+
     /* ---------- 3.5: customer sessions — 7 days idle, 30 days max, log out of all devices (SEC-04) ---------- */
     const DAY = 864e5;
     const hashOf = (t) => createHash("sha256").update(t).digest("hex");
@@ -654,6 +697,41 @@ else {
           assert.equal((await serverLists("9300000308")).callbacks.length, 1);
           await p.goto(site.url + "/dashboard?tab=requests"); await p.getByText("Callback for Once Only").first().waitFor(); await wait(1000);
           assert.equal(await p.getByText("Callback for Once Only").count(), 1, "the request is shown twice");
+          await p.context().close();
+        });
+
+        await test("F10: the Requests tab shows each CRM status label, 'In progress' for an unknown one, hides deleted requests and keeps them after Clear activity", async () => {
+          const p = await newPage();
+          await siteLogin(p, "9300000704");
+          const uid = await userIdOf("9300000704");
+          const LABELS = { new: "New request", contacted: "Contacted", interested: "Interested", docs_pending: "Documents pending", qualified: "Qualified", converted: "Converted", lost: "Request closed" };
+          for (const st of Object.keys(LABELS)) await addLead({ name: `S-${st}`, phone: "9300000704", user_id: uid, status: st });
+          await addLead({ name: "S-gone", phone: "9300000704", user_id: uid, status: "contacted", deleted_at: new Date() });
+          const badge = async (name) => (await p.locator("li", { hasText: `Callback for ${name}` }).locator("span").last().textContent()).trim();
+          const badges = async () => {
+            await p.goto(site.url + "/dashboard?tab=requests"); await p.getByText("Callback for S-new").waitFor();
+            return Object.fromEntries(await Promise.all(Object.keys(LABELS).map(async (st) => [st, await badge(`S-${st}`)])));
+          };
+          assert.deepEqual(await badges(), LABELS);
+          assert.equal(await p.getByText("Callback for S-gone").count(), 0, "a deleted request is shown");
+          // A status the CRM may add later: its own check rejects unknown values today, so the API reply is changed in the browser.
+          await p.route("**/api/me/activity", async (r) => {
+            if (r.request().method() !== "GET") return r.continue();
+            const res = await r.fetch(); const body = await res.json();
+            body.requests[0] = { ...body.requests[0], name: "S-future", status: "on_hold" };
+            await r.fulfill({ response: res, json: body });
+          });
+          await p.goto(site.url + "/dashboard?tab=requests"); await p.getByText("Callback for S-future").waitFor();
+          assert.equal(await badge("S-future"), "In progress");
+          await p.unroute("**/api/me/activity");
+          // Clear activity names only searches, saved offers and comparisons — and the requests stay, with their status.
+          await p.goto(site.url + "/dashboard?tab=profile");
+          const privacy = (await p.getByText(/^Clear your searches/).textContent()).trim();
+          assert.match(privacy, /searches, saved offers and comparisons/);
+          assert.doesNotMatch(privacy, /request history/);
+          await p.getByRole("button", { name: /Clear activity/ }).click(); await p.getByRole("button", { name: "Yes, clear" }).click(); await wait(800);
+          assert.deepEqual(await badges(), LABELS);
+          assert.deepEqual(p.errors, []);
           await p.context().close();
         });
 

@@ -76,6 +76,11 @@ function Empty({ icon, title, text, to, cta }) {
 }
 
 
+// CRM lead statuses as the customer sees them (F10). A status the CRM adds later shows as "In progress".
+const REQUEST_STATUS = { new: "New request", contacted: "Contacted", interested: "Interested", docs_pending: "Documents pending", qualified: "Qualified", converted: "Converted", lost: "Request closed" };
+// Requests from the server carry a CRM status; the offline demo's browser-only requests have none ("Requested").
+const requestStatus = (r) => (r.status ? REQUEST_STATUS[r.status] ?? "In progress" : "Requested");
+
 /** One request type (credit reports, callbacks): what it is, past requests with status, and how to make one. */
 function RequestCard({ icon, tone, title, sub, list, label, to, cta }) {
   return (
@@ -94,13 +99,13 @@ function RequestCard({ icon, tone, title, sub, list, label, to, cta }) {
       {list.length ? (
         <ul className="mt-4 grid gap-2">
           {list.map((r) => (
-            <li key={r.ts} className="flex items-center gap-3 rounded-xl bg-brand-50/50 px-3 py-2.5">
+            <li key={r.ref ?? r.ts} className="flex items-center gap-3 rounded-xl bg-brand-50/50 px-3 py-2.5">
               <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-white text-brand-700 ring-1 ring-brand-100"><Icon name="Check" size={14} strokeWidth={2.5} /></span>
               <span className="min-w-0 flex-1 leading-tight">
                 <span className="block truncate text-sm font-medium">{label(r)}</span>
                 <span className="text-xs text-muted">{ago(r.ts)}</span>
               </span>
-              <span className="shrink-0 rounded-full bg-white px-2.5 py-0.5 text-xs font-semibold text-brand-700 ring-1 ring-brand-200">Requested</span>
+              <span className="shrink-0 rounded-full bg-white px-2.5 py-0.5 text-xs font-semibold text-brand-700 ring-1 ring-brand-200">{requestStatus(r)}</span>
             </li>
           ))}
         </ul>
@@ -677,6 +682,10 @@ function EmploymentForm({ profile, onSaved }) {
 export default function Dashboard() {
   const { user, logout, logoutAll } = useAuth();
   const a = useActivity();
+  // Logged in: callback and credit-report requests come from the CRM with their status, and Clear activity leaves them (F10).
+  // Guests and the offline demo have no server copy: they keep the browser lists.
+  const credit = a.requests ? a.requests.filter((r) => r.kind === "credit-report") : a.credit;
+  const callbacks = a.requests ? a.requests.filter((r) => r.kind === "callback") : a.callbacks;
   const [params, setParams] = useSearchParams();
   const tab = TABS.some((t) => t.id === params.get("tab")) ? params.get("tab") : "overview";
   const root = useRef(null);
@@ -693,8 +702,8 @@ export default function Dashboard() {
       ...a.saved.map((s) => ({ ts: s.ts, icon: "Heart", text: `Saved ${s.name} · ${s.rate.toFixed(2)}%`, to: `/lenders/${s.lenderId}` })),
       ...a.applications.map((s) => ({ ts: s.ts, icon: "FileText", text: `Applied to ${s.name} for ${loanById(s.type).label.toLowerCase()}`, to: "/dashboard?tab=applications" })),
       ...a.compares.map((s) => ({ ts: s.ts, icon: "Scale", text: `Compared ${s.names.join(", ")}` })),
-      ...a.credit.map((s) => ({ ts: s.ts, icon: "Gauge", text: "Requested free credit report" })),
-      ...a.callbacks.map((s) => ({ ts: s.ts, icon: "PhoneCall", text: "Requested an advisor callback" })),
+      ...credit.map((s) => ({ ts: s.ts, icon: "Gauge", text: "Requested free credit report" })),
+      ...callbacks.map((s) => ({ ts: s.ts, icon: "PhoneCall", text: "Requested an advisor callback" })),
     ];
     return ev.sort((x, y) => y.ts - x.ts);
   }, [a]);
@@ -740,7 +749,7 @@ export default function Dashboard() {
           ? { icon: "FileText", title: `Ready to apply to ${a.saved[0].name}?`, text: `${loanById(a.saved[0].type).label} at ${a.saved[0].rate.toFixed(2)}% · EMI ${formatINR(a.saved[0].emi)} — your top saved offer.`, cta: "View offer", to: `/offers${a.saved[0].query}` }
           : !a.applications.length && last
             ? { icon: "RotateCcw", title: "Pick up where you left off", text: `${loanById(last.type).label} · ${formatShort(last.amount)} for ${last.tenure} yrs — ${last.count} offers, best ${pct(last.bestRate)}.`, cta: "View offers", to: `/offers${last.query}` }
-            : !a.credit.length
+            : !credit.length
               ? { icon: "Gauge", title: "Check your credit score — free", text: "A score of 750+ usually unlocks the lowest rates. No impact on your score.", cta: "Check score", to: "/credit-score" }
               : { icon: "Headphones", title: "Talk to a loan advisor", text: "Get help comparing offers and preparing your documents.", cta: "Request a callback", to: "/support" };
 
@@ -1098,12 +1107,12 @@ export default function Dashboard() {
                   <RequestCard
                     icon="Gauge" tone="bg-gradient-to-br from-brand-500 to-brand-800" title="Credit reports"
                     sub="Free report — checking it never lowers your score."
-                    list={a.credit} label={(r) => `Credit report for ${r.name}`} to="/credit-score" cta="Get free credit report"
+                    list={credit} label={(r) => `Credit report for ${r.name}`} to="/credit-score" cta="Get free credit report"
                   />
                   <RequestCard
                     icon="PhoneCall" tone="bg-gradient-to-br from-flame-500 to-sun-400" title="Advisor callbacks"
                     sub="A loan advisor calls you back — free of charge."
-                    list={a.callbacks} label={(r) => `Callback for ${r.name}`} to="/support" cta="Request a callback"
+                    list={callbacks} label={(r) => `Callback for ${r.name}`} to="/support" cta="Request a callback"
                   />
                 </div>
                 <Comparisons list={a.compares} />
@@ -1188,7 +1197,7 @@ export default function Dashboard() {
 
                 <div className="dash-anim rounded-2xl border border-red-200 bg-white p-5">
                   <h3 className="font-bold">Privacy</h3>
-                  <p className="mt-1 text-sm text-muted">Clear your searches, saved offers, comparisons and request history from your account on all devices. Applications, personal details and documents aren’t affected.</p>
+                  <p className="mt-1 text-sm text-muted">Clear your searches, saved offers and comparisons from your account on all devices. Your loan requests, applications, personal details and documents aren’t affected.</p>
                   {confirmClear ? (
                     <div className="mt-4 flex flex-wrap items-center gap-2">
                       <span className="text-sm font-medium">Clear all activity?</span>

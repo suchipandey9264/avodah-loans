@@ -12,7 +12,9 @@ import { api, getToken } from "./api";
 
 const LISTS = ["searches", "saved", "compares", "credit", "callbacks"];
 const CAPS = { searches: 30, compares: 20 }; // newest kept; the server applies the same limits (100 for the others)
-const EMPTY = { searches: [], saved: [], applications: [], compares: [], credit: [], callbacks: [], profile: {}, status: "ready", error: "" };
+// `requests`: the account's callback and credit-report requests with their CRM status (from the server; null for guests and the
+// offline demo, which show their browser lists instead). Not an activity list, so Clear activity never touches it (F10).
+const EMPTY = { searches: [], saved: [], applications: [], compares: [], credit: [], callbacks: [], requests: null, profile: {}, status: "ready", error: "" };
 const GUEST = "avodah.activity.guest";
 const DEMO = "avodah.activity.demo";
 const LEGACY = /^avodah\.activity\.(\d{10}|[^@\s]+@[^@\s]+)$/;
@@ -74,7 +76,7 @@ async function loadAccount(quiet = false) {
   try {
     const data = await api.activity();
     if (seq !== loadSeq || mode !== "account") return; // logged out or switched account meanwhile
-    commit({ ...state, ...lists(data), profile: { ...state.profile, ...data.profile }, status: "ready", error: "" });
+    commit({ ...state, ...lists(data), requests: data.requests ?? [], profile: { ...state.profile, ...data.profile }, status: "ready", error: "" });
     await mergeBrowserData();
   } catch (err) {
     if (seq === loadSeq && mode === "account") commit({ ...state, status: "error", error: err.message });
