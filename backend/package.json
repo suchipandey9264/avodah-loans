@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "node --watch --env-file-if-exists=.env src/dev.js",
     "start": "node --env-file-if-exists=.env src/server.js",
+    "lint": "eslint .",
     "seed": "node --env-file-if-exists=.env src/scripts/seed.js",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "node --env-file-if-exists=.env src/scripts/migrate.js",
@@ -27,7 +28,10 @@
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.17",
     "@electric-sql/pglite-socket": "^0.2.20",
+    "@eslint/js": "^10.0.1",
     "drizzle-kit": "^0.31.11",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0",
     "playwright-core": "^1.65.2"
   }
 }
