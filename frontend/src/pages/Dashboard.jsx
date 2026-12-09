@@ -684,8 +684,8 @@ export default function Dashboard() {
   const a = useActivity();
   // Logged in: callback and credit-report requests come from the CRM with their status, and Clear activity leaves them (F10).
   // Guests and the offline demo have no server copy: they keep the browser lists.
-  const credit = a.requests ? a.requests.filter((r) => r.kind === "credit-report") : a.credit;
-  const callbacks = a.requests ? a.requests.filter((r) => r.kind === "callback") : a.callbacks;
+  const credit = useMemo(() => (a.requests ? a.requests.filter((r) => r.kind === "credit-report") : a.credit), [a.requests, a.credit]);
+  const callbacks = useMemo(() => (a.requests ? a.requests.filter((r) => r.kind === "callback") : a.callbacks), [a.requests, a.callbacks]);
   const [params, setParams] = useSearchParams();
   const tab = TABS.some((t) => t.id === params.get("tab")) ? params.get("tab") : "overview";
   const root = useRef(null);
@@ -706,7 +706,7 @@ export default function Dashboard() {
       ...callbacks.map((s) => ({ ts: s.ts, icon: "PhoneCall", text: "Requested an advisor callback" })),
     ];
     return ev.sort((x, y) => y.ts - x.ts);
-  }, [a]);
+  }, [a, credit, callbacks]);
 
   useGSAP(
     () => {

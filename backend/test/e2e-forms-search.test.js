@@ -4,7 +4,7 @@
 // Checks listed in TODO demonstrate issues that are still open: they run and report as TODO until fixed.
 import { test } from "node:test";
 import { createHash } from "node:crypto";
-import { CAPTCHA, NEEDS_CRM, captchaOn, makeCheck, ok, startStack, wait, within } from "./harness.js";
+import { NEEDS_CRM, captchaOn, makeCheck, ok, startStack, wait, within } from "./harness.js";
 import { NEEDS_BROWSER, launchBrowser, startPreview, startSite } from "./site.js";
 
 const TODO = {
@@ -29,8 +29,7 @@ const cleanup = async () => {
   setTimeout(() => process.exit(), 3000).unref(); // last resort if a tool still holds the process open
 };
 try {
-const BASE = site.url, SITE = BASE, PROD = preview.url;
-const API = stack.apiUrl, WAPI = stack.apiUrl, CAPI = stack.crmUrl;
+const BASE = site.url, PROD = preview.url;
 const sql = stack.sql;
 const sha = (x) => createHash("sha256").update(x).digest("hex");
 /** The old scratchpad control-server paths, mapped onto the harness. */

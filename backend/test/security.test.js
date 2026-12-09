@@ -3,7 +3,6 @@
 // Runs on a throwaway in-memory PostgreSQL (see harness.js) — never Neon, never backend/.env.
 // Checks listed in TODO demonstrate issues that are still open: they run and report as TODO until fixed.
 import { test } from "node:test";
-import { createHash } from "node:crypto";
 import http from "node:http";
 import { CAPTCHA, NEEDS_CRM, NEEDS_CRM_API, captchaOn, makeCheck, ok, startStack, wait, within } from "./harness.js";
 import { NEEDS_BROWSER, launchBrowser, startSite } from "./site.js";
@@ -28,9 +27,8 @@ const cleanup = async () => {
 };
 try {
 const BASE = site.url, SITE = BASE;
-const API = stack.apiUrl, WAPI = stack.apiUrl, CAPI = stack.crmUrl;
+const WAPI = stack.apiUrl, CAPI = stack.crmUrl;
 const sql = stack.sql;
-const sha = (x) => createHash("sha256").update(x).digest("hex");
 /** The old scratchpad control-server paths, mapped onto the harness. */
 const ctl = (p) => ({
   "/api/restart": stack.restartApi, "/api/stop": stack.stopApi, "/api/start": stack.startApi,
@@ -43,7 +41,7 @@ async function api(method, path, { body, token, headers = {}, raw, base = WAPI }
   const h = { ...headers }; if (token) h.Authorization = `Bearer ${token}`;
   let payload = raw; if (body !== undefined && raw === undefined) { h["Content-Type"] ??= "application/json"; payload = JSON.stringify(body); }
   const t0 = Date.now(); const r = await fetch(base + path, { method, headers: h, body: payload }); const text = await r.text();
-  let json = null; try { json = JSON.parse(text); } catch {}
+  let json = null; try { json = JSON.parse(text); } catch { /* not JSON: callers use the raw text */ }
   return { status: r.status, json, text, headers: r.headers, ms: Date.now() - t0 };
 }
 for (const x of ["timeline_events", "documents", "applications", "leads", "activities", "otps"]) await sql(`delete from ${x}`);

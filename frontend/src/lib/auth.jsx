@@ -79,7 +79,7 @@ export function AuthProvider({ children }) {
       try { localStorage.setItem(KEY, JSON.stringify(next)); } catch { /* storage unavailable */ }
       loadAccount(u.profile);
     }, (err) => { if (err.status === 401) api.logout().catch(() => {}).finally(clear); });
-  }, []);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps -- once per page load: re-running on each render would call /auth/me again
 
   return <AuthCtx.Provider value={{ user, login, logout, logoutAll }}>{children}</AuthCtx.Provider>;
 }

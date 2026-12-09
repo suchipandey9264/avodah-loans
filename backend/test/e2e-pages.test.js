@@ -3,8 +3,7 @@
 // Runs on a throwaway in-memory PostgreSQL (see harness.js) — never Neon, never backend/.env.
 // Checks listed in TODO demonstrate issues that are still open: they run and report as TODO until fixed.
 import { test } from "node:test";
-import { createHash } from "node:crypto";
-import { CAPTCHA, NEEDS_CRM, captchaOn, makeCheck, ok, startStack, wait, within } from "./harness.js";
+import { NEEDS_CRM, captchaOn, makeCheck, ok, startStack, wait, within } from "./harness.js";
 import { NEEDS_BROWSER, launchBrowser, startSite } from "./site.js";
 
 const TODO = {
@@ -28,10 +27,9 @@ const cleanup = async () => {
   setTimeout(() => process.exit(), 3000).unref(); // last resort if a tool still holds the process open
 };
 try {
-const BASE = site.url, SITE = BASE;
-const API = stack.apiUrl, WAPI = stack.apiUrl, CAPI = stack.crmUrl;
+const BASE = site.url;
+const API = stack.apiUrl;
 const sql = stack.sql;
-const sha = (x) => createHash("sha256").update(x).digest("hex");
 /** The old scratchpad control-server paths, mapped onto the harness. */
 const ctl = (p) => ({
   "/api/restart": stack.restartApi, "/api/stop": stack.stopApi, "/api/start": stack.startApi,
@@ -722,7 +720,6 @@ await ctl("/api/restart");
     await form.locator("input[name=name]").fill("Mohan Das");
     await form.locator("input[name=phone]").fill("9876500007");
     await form.getByRole("button", { name: /Call me back/ }).click();
-    const msg = form.locator("#cb-err");
     await page.waitForFunction(() => document.querySelector("main form:last-of-type #cb-err")?.textContent || document.querySelectorAll("#cb-err")[document.querySelectorAll("#cb-err").length - 1]?.textContent, null, { timeout: 20000 });
     const m = (await page.locator("#cb-err").last().textContent()).trim();
     ok(/temporarily unavailable|try again/i.test(m) && !/\(\d{3}\)/.test(m), `Message: "${m}"`);

@@ -50,7 +50,7 @@ export function makeCheck({ todo = {}, skip = {} } = {}) {
       try {
         out = await fn();
       } catch (e) {
-        throw new Error(`${e.message}\n    expected: ${expected}`);
+        throw new Error(`${e.message}\n    expected: ${expected}`, { cause: e });
       }
       if (out) t.diagnostic(typeof out === "object" ? JSON.stringify(out) : String(out));
     });
@@ -63,7 +63,7 @@ async function waitHealthy(url, child, logs) {
   for (let i = 0; i < 200; i++) {
     try {
       if ((await fetch(url)).ok) return;
-    } catch {}
+    } catch { /* not listening yet: try again */ }
     if (ended(child)) break;
     await sleep(100);
   }

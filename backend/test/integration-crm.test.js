@@ -4,7 +4,7 @@
 // Checks listed in TODO demonstrate issues that are still open: they run and report as TODO until fixed.
 import { test } from "node:test";
 import { createHash } from "node:crypto";
-import { CAPTCHA, NEEDS_CRM, NEEDS_CRM_API, captchaOn, makeCheck, ok, startStack, wait, within } from "./harness.js";
+import { NEEDS_CRM, NEEDS_CRM_API, captchaOn, makeCheck, ok, startStack, wait, within } from "./harness.js";
 import { NEEDS_BROWSER, launchBrowser, startSite } from "./site.js";
 
 const TODO = {
@@ -30,7 +30,7 @@ const cleanup = async () => {
 };
 try {
 const BASE = site.url, SITE = BASE;
-const API = stack.apiUrl, WAPI = stack.apiUrl, CAPI = stack.crmUrl;
+const WAPI = stack.apiUrl, CAPI = stack.crmUrl;
 const sql = stack.sql;
 const sha = (x) => createHash("sha256").update(x).digest("hex");
 /** The old scratchpad control-server paths, mapped onto the harness. */
@@ -46,12 +46,12 @@ const crmLogin = async (email, password) => (await (await fetch(CAPI + "/auth/lo
 const STAFF = await crmLogin("audit.admin@example.com", "Audit-Pass-2026x");
 async function crm(method, path, body, token = STAFF) {
   const r = await fetch(CAPI + path, { method, headers: { Authorization: `Bearer ${token}`, ...(body && { "Content-Type": "application/json" }) }, body: body && JSON.stringify(body) });
-  const text = await r.text(); let json = null; try { json = JSON.parse(text); } catch {}
+  const text = await r.text(); let json = null; try { json = JSON.parse(text); } catch { /* not JSON: callers use the raw text */ }
   return { status: r.status, json, text };
 }
 async function wapi(method, path, body, token) {
   const r = await fetch(WAPI + path, { method, headers: { ...(token && { Authorization: `Bearer ${token}` }), ...(body && { "Content-Type": "application/json" }) }, body: body && JSON.stringify(body) });
-  const text = await r.text(); let json = null; try { json = JSON.parse(text); } catch {}
+  const text = await r.text(); let json = null; try { json = JSON.parse(text); } catch { /* not JSON: callers use the raw text */ }
   return { status: r.status, json, text };
 }
 const userId = async (phone) => (await sql(`select id from users where phone = '${phone}'`))[0]?.id;

@@ -9,7 +9,7 @@ export default function Lenders() {
   const [q, setQ] = useState("");
   const grid = useRef(null);
   const { lenders, error, retry } = useLenders();
-  const all = lenders ?? [];
+  const all = useMemo(() => lenders ?? [], [lenders]);
 
   const list = useMemo(
     () => all.filter((l) => (kind === "all" || l.kind === kind) && matchesLender(l, q)).sort((a, b) => (a.lowestRate ?? Infinity) - (b.lowestRate ?? Infinity)),

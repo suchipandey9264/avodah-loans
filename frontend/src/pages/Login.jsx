@@ -76,6 +76,8 @@ function Field({ id, label, hint, error, lead, children }) {
 
 /** Where to go after login: only a path on this site (S10). "//host", "/\host", URLs, control characters, /login itself (would loop) → /dashboard. */
 const safeNext = (v) =>
+  // Security (S10): control characters are matched on purpose — browsers drop tab/newline, which could turn "/\t/evil" into "//evil".
+  // eslint-disable-next-line no-control-regex
   typeof v === "string" && /^\/(?![/\\])/.test(v) && !/[\\\u0000-\u001f\u007f]/.test(v) && !/^\/login(?:[/?#]|$)/i.test(v) ? v : "/dashboard";
 
 const Spinner = () => <span className="size-5 animate-spin rounded-full border-2 border-white/40 border-t-white" />;

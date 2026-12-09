@@ -196,7 +196,7 @@ export default function Offers() {
     );
     return () => { live = false; };
   }, [valid, type.id, amount, tenure, annualIncome, attempt]);
-  const all = result.offers ?? [];
+  const all = useMemo(() => result.offers ?? [], [result.offers]);
   const pending = !result.offers && !result.error;
   const minRate = Math.min(...all.map((o) => o.rate));
 
