@@ -4,7 +4,9 @@
 import { LENDERS } from "../data/loans.js";
 import { lenders } from "../db/schema.js";
 import { closeDB, connectDB, db } from "../lib/db.js";
+import { requireLocalDatabase } from "../lib/localDb.js";
 
+requireLocalDatabase("npm run seed"); // sample lenders must never reach the shared database
 await connectDB();
 const rows = LENDERS.map((l, sortOrder) => ({ ...l, sortOrder, active: true }));
 const added = await db.insert(lenders).values(rows).onConflictDoNothing({ target: lenders.id }).returning({ id: lenders.id });

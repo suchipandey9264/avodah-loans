@@ -104,30 +104,30 @@ Older versions kept each customer's copy in `avodah.activity.<phone or email>`. 
 ### Architecture
 - Two **Render** services, both deployed from the `main` branch of this GitHub repo:
   - **Frontend** — static site built from `frontend/` (Vite). Auto-deploy: **On Commit** (verified).
-  - **Backend** — Node web service for the Express API in `backend/`. Auto-deploy mode: **not recorded** — check it in Render and record it here.
+  - **Backend** — Node web service for the Express API in `backend/`. Auto-deploy: **On Commit** (verified).
 - The PostgreSQL database is **shared with the CRM**, whose repo owns the schema (see "Database migrations" below).
 - In production the frontend calls the API at `VITE_API_URL` (`frontend/src/lib/api.js`); the `/api` proxy in `vite.config.js` is for local development only.
 
 ### Branches and deploys
-- Work on a `fix/**` (or feature) branch → open a pull request into `main` → merge. **Merging into `main` releases the frontend**: it redeploys automatically on that commit.
+- Work on a `fix/**` (or feature) branch → open a pull request into `main` → merge. **Merging into `main` releases both services**: each redeploys automatically on that commit.
 - `main` is protected by a GitHub ruleset: pull requests only, the **Lint, build and unit tests** check must pass, the branch must be up to date, no force-pushes or deletion. Never push work straight to `main`.
 
 ### Deployment order
 The frontend and backend are separate Render services and can go live at different times, so a release is briefly a mix of old and new code. Keep API changes **backward-compatible** across one release (add fields or endpoints before the frontend uses them; remove old ones only in a later release).
-- **Backend auto-deploys from `main`:** both services start deploying on merge, and the frontend (a static build) usually finishes first. Merge only changes where the new frontend still works with the old API; otherwise ship the backend change in an earlier pull request.
-- **Backend deploys manually:** only ever deploy from `main`. Merge the approved backend change through the normal pull request first, deploy the backend from `main`, and check `/api/health` and that the current frontend still works with it. Then merge the compatible frontend change through its own pull request — that merge releases the frontend. Redeploy the backend only when a merge contains backend changes and the deployed backend is not already running the commit that includes them; a frontend-only merge needs no backend deploy.
-- The backend's actual Render Auto-Deploy behaviour is **unverified** — which of the two cases above applies is only known once its settings are checked in Render.
+- Both services auto-deploy from `main` (On Commit, verified), so every merge starts both deploys, and the frontend (a static build) usually finishes first. Merge only changes where the new frontend still works with the old API.
+- When the frontend needs a new API: merge the backend change in its own, earlier pull request, wait for its deploy and check `/api/health` and that the current frontend still works, then merge the frontend change. Never deploy anything that is not on `main`.
 
 ### Render service settings
-Exact Render settings are **not recorded in this repo** — read them from the Render dashboard and fill in this table. The repo's scripts, for reference: frontend build `npm run build` (`vite build`, output in `frontend/dist`); backend start `npm start` (`node --env-file-if-exists=.env src/server.js`).
+Settings checked by hand in the Render dashboard; "not recorded" means not yet checked — read it there and fill it in. The scripts behind the commands: frontend `npm run build` (`vite build`, output in `frontend/dist`); backend `npm run start` (`node --env-file-if-exists=.env src/server.js`).
 
 | Setting | Frontend (static site) | Backend (web service) |
 | --- | --- | --- |
-| Branch | `main` | `main` |
-| Auto-deploy | On Commit (verified) | not recorded |
-| Root directory | not recorded | not recorded |
-| Build command | not recorded | not recorded |
-| Publish directory / start command | not recorded | not recorded |
+| Repository / branch | `suchipandey9264/avodah-loans` / `main` | `suchipandey9264/avodah-loans` / `main` |
+| Auto-deploy | On Commit | On Commit |
+| Root directory | `frontend/` | `backend/` |
+| Build command | `npm install && npm run build` | `npm install` |
+| Publish directory / start command | publish `dist` | start `npm run start` |
+| Pre-deploy command | — (static site) | none |
 | Node.js version | not recorded | not recorded |
 
 - **Node.js 22.13 or newer; Node 24 recommended** (CI uses 24). Vite 8 needs 22.12+, ESLint 22.13+, and the backend scripts' `--env-file-if-exists` 22.9+. The repo does not pin a version, so set it on Render.
@@ -146,9 +146,10 @@ Exact Render settings are **not recorded in this repo** — read them from the R
 - Locally: `npm run lint` (both apps), `npm run build`.
 
 ### Database migrations
-- The server **does not migrate on start** (`backend/src/lib/db.js`). A deploy therefore leaves the schema alone **only if** the Render build, start and pre-deploy commands run no migrations (`db:migrate`), no `seed` and no database-changing Drizzle Kit command (`drizzle-kit push`/`migrate`). Those Render commands are not yet verified (see "Render service settings").
+- The server **does not migrate on start** (`backend/src/lib/db.js`). A deploy therefore leaves the schema alone **only if** the Render build, start and pre-deploy commands run no migrations (`db:migrate`), no `seed` and no database-changing Drizzle Kit command (`drizzle-kit push`/`migrate`). Manually checked in Render: backend build `npm install`, start `npm run start`, no pre-deploy command; frontend build `npm install && npm run build` — none of them runs those.
 - `npm --prefix backend run db:generate` (`drizzle-kit generate`) writes new SQL migration files into `backend/drizzle/` from `backend/src/db/schema.js`. It does not touch the database.
-- `npm --prefix backend run db:migrate` (`src/scripts/migrate.js`) applies pending migrations from `backend/drizzle/` to whatever `DATABASE_URL` points at.
+- `npm --prefix backend run db:migrate` (`src/scripts/migrate.js`) applies pending migrations from `backend/drizzle/` to the database in `DATABASE_URL`.
+- **Enforced local-only:** `db:migrate`, `seed` and the Drizzle Kit commands that connect to a database (`push`, `migrate`, `pull`/`introspect`, `studio`) refuse to run — before connecting — unless `DATABASE_URL` points at `localhost`, `127.0.0.1` or `::1` (with no `host`/`hostaddr` query parameter, which the driver would use instead), and always under `NODE_ENV=production` (`backend/src/lib/localDb.js`; there is no override). `db:generate`, `check`, `up`, `drop` and `export` never connect and are not restricted. Limits: Drizzle Kit run with `--url`/`--schema` instead of the config file, a hand-written script, or a `localhost` tunnel to a remote database are not caught. The real safeguard is that the website's production database user cannot change the schema — that is set by the CRM/database owner, not this repo.
 - **The CRM repo owns the shared schema.** Generating migrations, committing generated migration files, or applying migrations — and running `seed` against the shared/production database — all require the CRM schema owner's approval. Schema changes ship from the CRM repo, before the website release that needs them.
 
 ### Pre-release checklist (before merging into `main`)
@@ -160,7 +161,7 @@ Exact Render settings are **not recorded in this repo** — read them from the R
 6. The deployment order is planned (see "Deployment order"), and frontend/backend changes that depend on each other (e.g. captcha actions, API fields) stay backward-compatible while the two services deploy at different times.
 
 ### Post-deployment verification
-1. Every Render deploy triggered for this release (the frontend, plus the backend if it was deployed) finished successfully.
+1. Both Render deploys started by the merge into `main` — frontend and backend (both auto-deploy On Commit) — finished successfully for that commit.
 2. `GET <backend URL>/api/health` returns `{"ok":true,"db":true}` (503 means the database is unreachable).
 3. On the live site: the home page loads, a direct link such as `/dashboard` loads (SPA rewrite), and the login and callback forms render with the captcha. Do **not** submit the callback or credit-report form: each submission creates a real lead in the shared CRM database. Do not expect a working login either: OTP codes are not delivered yet (see "Before launch").
 
