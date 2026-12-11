@@ -73,7 +73,7 @@ Every step lives in the URL, so the browser back button and shared links work.
 - `frontend/src/pages/` – one file per route; `src/components/` – shared sections
 
 ## Browser data migration
-Since Phase 3.2 a logged-in customer's dashboard data (searches, saved offers, comparisons, request history, profile, applications) lives on the server and is held only in memory in the browser — nothing personal is written to browser storage, and logout clears it. Guests' activity stays in the browser (`avodah.activity.guest`) and is merged into their account once at login (the server merge is idempotent; the browser copy is removed only after the server confirms). The offline development demo keeps its data in `avodah.activity.demo`.
+Since Phase 3.2 a logged-in customer's dashboard data (searches, saved offers, comparisons, request history, profile, applications) lives on the server and is held only in memory in the browser, and logout clears it. The login token and basic account details (name, phone and email) are stored in browser storage until logout (`avodah.token`, `avodah.session` in `localStorage`); they are not protected from JavaScript running on the site. Moving the token to an HttpOnly cookie is a separate future security phase. Guests' activity stays in the browser (`avodah.activity.guest`) and is merged into their account once at login (the server merge is idempotent; the browser copy is removed only after the server confirms). The offline development demo keeps its data in `avodah.activity.demo`.
 
 Older versions kept each customer's copy in `avodah.activity.<phone or email>`. Transition, per browser:
 - The first time this version runs in a browser it records a start date (`avodah.legacyMigrationStart`).
@@ -134,6 +134,41 @@ Settings checked by hand in the Render dashboard; "not recorded" means not yet c
 
 - **Node.js 22.13 or newer; Node 24 recommended** (CI uses 24). Vite 8 needs 22.12+, ESLint 22.13+, and the backend scripts' `--env-file-if-exists` 22.9+. The repo does not pin a version, so set it on Render.
 - **SPA rewrite:** the site uses client-side routes (`/offers`, `/dashboard`, …), so the frontend static site needs a rewrite rule **`/*` → `/index.html`**, or opening such a page directly returns 404. *Its configuration on Render is not recorded/verified.*
+
+### Frontend security headers (Render static site) — proposed, not yet applied
+The API sets its own security headers (`backend/src/server.js`); the website's pages come from the static site, which sends none from this repo. Set them in **Render Dashboard → the frontend static site → Settings → Headers**, path `/*`. (Render does not read a `_headers` file; a `render.yaml` Blueprint is not used here.)
+
+| Header | Value |
+| --- | --- |
+| `Content-Security-Policy` | `default-src 'self'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data: blob:; connect-src 'self' <API origin>; frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'` |
+| `X-Content-Type-Options` | `nosniff` |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` |
+| `Strict-Transport-Security` | `max-age=31536000` |
+
+- **`<API origin>`:** the frontend calls `VITE_API_URL + "/api"` (`frontend/src/lib/api.js`), so `connect-src` needs the **origin** of the production `VITE_API_URL` (scheme + host, e.g. `https://api.example.com`). If `VITE_API_URL` is empty the API is same-origin and `'self'` covers it.
+- **Why these sources:** the code loads only Google Fonts, the Cloudflare Turnstile script/iframe and the API from outside; lender logos may be any `https://` URL set in the CRM (`img-src https:`); viewed documents open as `blob:` URLs.
+- **This policy is not verified.** Try it first on a Render preview, ideally as `Content-Security-Policy-Report-Only` (same value; the browser console reports what would be blocked), and enforce it only when nothing needed is blocked. Check: the captcha loads and verifies (login, callback, credit report); Google Fonts load; GSAP animations and scroll effects run; lender logos from `https://` URLs show; PDF and image documents open from the dashboard (`blob:` and the browser's PDF viewer — `object-src 'none'` is the directive to watch); API requests succeed.
+- **Open questions:** whether Turnstile needs `connect-src https://challenges.cloudflare.com` or inline styles (`style-src`), and whether the PDF viewer works under `object-src 'none'`. If something is blocked, widen only that directive with the exact origin the console names — never add `'unsafe-eval'`, `*` or broad script sources.
+
+### Rate limits — current storage limitation
+All six rate limiters (`backend/src/lib/limits.js`) keep their counters **in memory, each in its own store**:
+
+| Limiter | Limit | Counted per | Protects |
+| --- | --- | --- | --- |
+| `apiLimiter` | 300 per 15 minutes | IP | every `/api` request |
+| `otpIpLimiter` | 5 per 10 minutes | IP | `POST /api/auth/otp` |
+| `otpContactLimiter` | 3 per 10 minutes | phone number / email (codes actually sent) | `POST /api/auth/otp` |
+| `otpDailyLimiter` | 10 per 24 hours | phone number / email (codes actually sent) | `POST /api/auth/otp` |
+| `verifyLimiter` | 10 per 10 minutes | IP | `POST /api/auth/verify` |
+| `leadLimiter` | 5 per 60 minutes | IP | `POST /api/leads/callback`, `POST /api/leads/credit-report` |
+
+- **Counters reset** whenever the backend restarts or redeploys — including every auto-deploy from `main`.
+- **Several instances = several counters:** each backend instance counts on its own, so with N instances the effective limits can be up to N times higher.
+- **Until shared storage exists:** run production with **one backend instance**; don't enable multiple instances or autoscaling without revisiting this. The actual Render instance setting is **not verified** — check it in the dashboard.
+- **Separate protections, not a replacement:** the database also enforces 5 tries per OTP code (with expiry), one open lead per phone number, and the document limits (30 live, 20 uploads a day). These still hold across restarts and instances, but they do not stand in for the per-IP and per-contact limits above.
+- **When to move to shared storage:** before running more than one backend instance, and before production SMS/email delivery of OTP codes is enabled. Move only the five sensitive limiters (`otpIpLimiter`, `otpContactLimiter`, `otpDailyLimiter`, `verifyLimiter`, `leadLimiter`); keep `apiLimiter` in memory unless a load assessment says otherwise. No shared store exists yet (a Redis-compatible service would be new infrastructure; a PostgreSQL table would be a schema change owned by the CRM repo).
+- **Requirements for the shared store:** a separate key prefix per limiter (`otpContactLimiter` and `otpDailyLimiter` use the same keys); `increment`, `decrement`, `resetKey` and expiry; the same windows, thresholds, key generation and middleware order (`/auth/otp`: IP limit → captcha → per-contact limits); and the attempt refunds for qualifying failed requests (the OTP per-contact limits refund the attempt when no code was sent — status 400 or above; the lead limit when nothing was saved — 500 or above).
+- **If the shared store fails:** the five sensitive limiters must fail closed — refuse the request rather than skip the limit (express-rate-limit's default, `passOnStoreError: false`).
 
 ### Environment variables (names only — values live in Render, never in git)
 - **Backend:** `DATABASE_URL`, `NODE_ENV` (`production`), `CORS_ORIGIN`, `OTP_DEMO` (`false`), `TURNSTILE_SECRET_KEY`, `TRUST_PROXY`; optional `PORT` (Render sets it) and `PG_POOL_MAX` (default 10). Rules for their values: see "Before launch".
