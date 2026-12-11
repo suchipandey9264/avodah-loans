@@ -1,7 +1,7 @@
 import cors from "cors";
 import express from "express";
 import { connectDB, pool } from "./lib/db.js";
-import { HttpError, UNAVAILABLE, allowedMethods, isDbUnavailable, session } from "./lib/http.js";
+import { HttpError, allowedMethods, errorHandler, session } from "./lib/http.js";
 import { captchaEnabled, captchaHostsLocalOnly, captchaTestKey } from "./lib/captcha.js";
 import { apiLimiter } from "./lib/limits.js";
 import activity from "./routes/activity.js";
@@ -58,20 +58,7 @@ app.use("/api", (req, res, next) => {
   next(new HttpError(405, "Method not allowed"));
 });
 
-// eslint-disable-next-line no-unused-vars
-app.use((err, req, res, _next) => {
-  let status = err.status ?? 500;
-  let message = err.message;
-  // PostgreSQL errors (Drizzle wraps them; the driver's error is in err.cause)
-  const pgCode = err.cause?.code ?? err.code;
-  if (pgCode === "23505") { status = 409; message = "Already exists"; } // unique violation
-  if (pgCode === "23503" || pgCode === "23514" || pgCode === "22P02") { status = 400; message = "Invalid request"; } // foreign key, check, bad uuid
-  if (err.type === "entity.parse.failed") { status = 400; message = "Invalid JSON"; }
-  if (err.type === "entity.too.large") { status = 413; message = req.path.includes("/documents") ? "Files must be 5 MB or smaller" : "Request is too large"; }
-  if (isDbUnavailable(err)) { status = 503; message = UNAVAILABLE; } // the database can't be reached: nothing was saved
-  if (status >= 500) console.error(err);
-  res.status(status).json({ error: status >= 500 && status !== 503 ? "Something went wrong" : message, ...(err.fields && { fields: err.fields }) });
-});
+app.use(errorHandler); // logs 5xx without any request or query values (A3)
 
 // Fail closed (S1): demo login lets anyone into any account, so it only runs under NODE_ENV=development (`npm run dev`).
 if (process.env.OTP_DEMO === "true" && process.env.NODE_ENV !== "development") {
