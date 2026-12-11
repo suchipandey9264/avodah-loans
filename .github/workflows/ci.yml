@@ -1,5 +1,6 @@
 # Lint, build and unit tests on every push to main / fix/** and every pull request into main.
-# The full regression (npm test) needs the separate CRM repo and Chrome, so it is still run locally before each commit.
+# The full regression (npm test) needs the separate CRM repo and Chrome, so it is still run locally before each commit;
+# the server-startup and OTP security tests need neither and run here too (second job).
 name: CI
 
 on:
@@ -55,4 +56,29 @@ jobs:
 
       - name: Backend unit tests
         run: npm run test:unit
+        working-directory: backend
+
+  security:
+    name: Startup and OTP security tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # Points at a folder that doesn't exist, so these tests never look for the CRM repo; its parts skip themselves.
+      CRM_DIR: ${{ github.workspace }}/no-crm-repo
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install backend dependencies
+        run: npm ci
+        working-directory: backend
+
+      # Throwaway in-memory databases (PGlite) and the real server; no secrets, no network database.
+      - name: Startup and OTP security tests
+        run: node --test --test-concurrency=1 test/phase1-security.test.js test/otp-security.test.js
         working-directory: backend
