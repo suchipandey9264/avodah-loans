@@ -191,7 +191,51 @@ await c("API-D09", "GET /me/documents/:id", "Own file", "200, real type, nosniff
 await c("API-D10", "GET/DELETE /me/documents/:id", "Another customer's file id", "404 for both (no access)", async () => { const g = await fetch(`${API}/me/documents/${docId}`, { headers: { Authorization: `Bearer ${B.token}` } }); const d = await fetch(`${API}/me/documents/${docId}`, { method: "DELETE", headers: { Authorization: `Bearer ${B.token}` } }); ok(g.status === 404 && d.status === 404, `${g.status}/${d.status}`); });
 await c("API-D11", "GET /me/documents/:id", "Malformed id", "400", async () => { const r = await call("GET", "/me/documents/not-a-uuid", { token: A.token }); is(r, 400); });
 await c("API-D12", "DELETE /me/documents/:id", "Document already verified by staff", "409", async () => { await sql(`update documents set status = 'verified' where id = '${docId}'`); const r = await call("DELETE", `/me/documents/${docId}`, { token: A.token }); is(r, 409); });
-await c("API-D13", "POST /me/documents", "31st document", "429 with a clear message", async () => { for (let i = 0; i < 28; i++) await up(`kind=other&name=f${i}.png`, Buffer.concat([PNG, Buffer.from([i + 10])])); const r = await up("kind=other&name=last.png", Buffer.concat([PNG, Buffer.from([99])])); ok(r.status === 429 && /30/.test(r.json?.error), `${r.status} ${JSON.stringify(r.json)}`); });
+// Moves a customer's documents 2 days back, so a setup that needs many uploads stays under the 20-a-day cap (A2).
+const backdate = (phone) => sql(`update documents set created_at = created_at - interval '2 days' where customer_id = (select id from users where phone = '${phone}')`);
+await c("API-D13", "POST /me/documents", "31st document", "429 with a clear message", async () => { for (let i = 0; i < 28; i++) { await up(`kind=other&name=f${i}.png`, Buffer.concat([PNG, Buffer.from([i + 10])])); await backdate("9000000001"); } const r = await up("kind=other&name=last.png", Buffer.concat([PNG, Buffer.from([99])])); ok(r.status === 429 && /30/.test(r.json?.error), `${r.status} ${JSON.stringify(r.json)}`); });
+
+/* Daily cap (A2) and parallel uploads (A8). New customers; a restart resets the in-memory per-IP limits first. */
+await ctl("/api/restart");
+const png = (tag) => Buffer.concat([PNG, Buffer.from(String(tag))]);
+const statuses = (rs) => rs.map((r) => r.status).sort().join(",");
+await c("API-D14", "POST /me/documents", "20 uploads within 24 hours, then a 21st", "20 × 201, then 429 'try again tomorrow'", async () => {
+  const C = await login("9000000031", "Chitra Iyer");
+  const got = [];
+  for (let i = 0; i < 20; i++) got.push((await up(`kind=other&name=d${i}.png`, png(`d14-${i}`), C.token)).status);
+  const r = await up("kind=other&name=more.png", png("d14-more"), C.token);
+  ok(got.every((s) => s === 201) && r.status === 429 && /tomorrow/.test(r.json?.error), `${got.join(",")} then ${r.status} ${JSON.stringify(r.json)}`);
+});
+await c("API-D15", "POST /me/documents", "20 uploads, each deleted again, then another upload", "429: deleted uploads still count; nothing live", async () => {
+  const D = await login("9000000032", "Divya Nair");
+  for (let i = 0; i < 20; i++) {
+    const u = await up(`kind=other&name=d${i}.png`, png(`d15-${i}`), D.token);
+    if (u.status !== 201) return ok(false, `upload ${i}: ${u.status}`);
+    const d = await call("DELETE", `/me/documents/${u.json.id}`, { token: D.token });
+    if (d.status !== 204) return ok(false, `delete ${i}: ${d.status}`);
+  }
+  const r = await up("kind=other&name=again.png", png("d15-again"), D.token);
+  const list = await call("GET", "/me/documents", { token: D.token });
+  ok(r.status === 429 && /tomorrow/.test(r.json?.error) && list.json.length === 0, `${r.status} ${JSON.stringify(r.json)}; ${list.json.length} live`);
+});
+await c("API-D16", "POST /me/documents", "29 live documents, then 5 different files at once", "one 201, four 429 (30-document limit); 30 live", async () => {
+  const E = await login("9000000033", "Esha Gupta");
+  for (let i = 0; i < 29; i++) { if ((await up(`kind=other&name=d${i}.png`, png(`d16-${i}`), E.token)).status !== 201) return ok(false, `setup upload ${i}`); await backdate("9000000033"); }
+  const rs = await Promise.all([0, 1, 2, 3, 4].map((i) => up(`kind=other&name=p${i}.png`, png(`d16-p${i}`), E.token)));
+  const list = await call("GET", "/me/documents", { token: E.token });
+  ok(statuses(rs) === "201,429,429,429,429" && rs.filter((r) => r.status === 429).every((r) => /30/.test(r.json?.error)) && list.json.length === 30, `${statuses(rs)}; ${list.json.length} live`);
+});
+await c("API-D17", "POST /me/documents", "The same file 5 times at once", "one 201, four 409; one live copy", async () => {
+  const F = await login("9000000034", "Farah Khan");
+  const rs = await Promise.all([0, 1, 2, 3, 4].map(() => up("kind=pan&name=same.png", png("d17-same"), F.token)));
+  const list = await call("GET", "/me/documents", { token: F.token });
+  ok(statuses(rs) === "201,409,409,409,409" && list.json.length === 1, `${statuses(rs)}; ${list.json.length} live`);
+});
+await c("API-D18", "POST /me/documents", "Two customers upload at the same moment", "201 for both (the lock is per customer)", async () => {
+  const [G, H] = [await login("9000000035", "Gita Menon"), await login("9000000036", "Hema Pillai")];
+  const rs = await Promise.all([up("kind=pan&name=g.png", png("d18-g"), G.token), up("kind=pan&name=h.png", png("d18-h"), H.token)]);
+  ok(statuses(rs) === "201,201", statuses(rs));
+});
 
 /* ---------------- OTP sending ---------------- */
 await ctl("/api/restart");
