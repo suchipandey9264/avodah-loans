@@ -15,7 +15,16 @@ npm run build         # builds frontend/dist
 
 Backend config lives in `backend/.env` (copy from `backend/.env.example`): `DATABASE_URL` (PostgreSQL connection string — hosted databases need `?sslmode=require`), `PORT`, `CORS_ORIGIN`, `OTP_DEMO`, `TURNSTILE_SECRET_KEY`, `TRUST_PROXY`.
 
+<!-- HISTORICAL — previous behaviour (A1, before the OTP_DEMO_CONTACTS allowlist). Kept for reference only; NOT the current behaviour:
 **Demo login (`OTP_DEMO=true`) works only with a local database** — any 6 digits open any account, so the server refuses to start with it unless `NODE_ENV=development` and `DATABASE_URL` points at `localhost`, `127.0.0.1` or `::1`. Remote databases, including Neon development branches, are refused; set `OTP_DEMO=false` to use them. Never put production database credentials in a local `.env` with demo login on: a `localhost` tunnel to a remote database passes the host check.
+END OF HISTORICAL TEXT -->
+
+**Demo login (`OTP_DEMO=true`)** — any 6 digits log in and the code is shown on screen. It needs `NODE_ENV=development` (otherwise the server refuses to start), and what it covers depends on the database (`backend/src/lib/demo.js`):
+- **Local database** (`DATABASE_URL` host `localhost`, `127.0.0.1` or `::1`): unchanged — demo login works for **every** phone number and email, and codes are also printed to the server log.
+- **Any other database:** demo login works **only for the internal test contacts listed in `OTP_DEMO_CONTACTS`**. Those contacts get the code on screen and can log in with any 6 digits; **everyone else** gets no code and must enter the real one (which can't be delivered yet) — arbitrary digits are refused. Codes are never written to the log in this mode.
+- **`OTP_DEMO_CONTACTS`:** comma-separated 10-digit mobile numbers (starting 6–9, no `+91` or spaces inside) and/or email addresses, e.g. `<test mobile>,<test email>`. Each entry is normalised the way login normalises it (surrounding spaces trimmed, email lower-cased) and matched **exactly** — no partial or similar-looking matches.
+- **Startup refusal:** with a non-local database, a missing or empty `OTP_DEMO_CONTACTS`, or **any** invalid entry, stops the server before it connects. The message never prints the list or the database address; a valid list prints only how many contacts it has.
+- Use test accounts with no real customer data: anyone who knows an allowlisted number can log in as it. Never put production database credentials in a local `.env` with demo login on — a `localhost` tunnel to a remote database counts as local and gets demo login for everyone.
 
 ### Database (PostgreSQL + Drizzle)
 - Tables are defined in `backend/src/db/schema.js`: lenders, users, otps, sessions, activities, applications, leads. Free-form data (profile, activity lists, offer details, lender products) is stored as JSONB.
@@ -171,7 +180,7 @@ All six rate limiters (`backend/src/lib/limits.js`) keep their counters **in mem
 - **If the shared store fails:** the five sensitive limiters must fail closed — refuse the request rather than skip the limit (express-rate-limit's default, `passOnStoreError: false`).
 
 ### Environment variables (names only — values live in Render, never in git)
-- **Backend:** `DATABASE_URL`, `NODE_ENV` (`production`), `CORS_ORIGIN`, `OTP_DEMO` (`false`), `TURNSTILE_SECRET_KEY`, `TRUST_PROXY`; optional `PORT` (Render sets it) and `PG_POOL_MAX` (default 10). Rules for their values: see "Before launch".
+- **Backend:** `DATABASE_URL`, `NODE_ENV` (`production`), `CORS_ORIGIN`, `OTP_DEMO` (`false`), `TURNSTILE_SECRET_KEY`, `TRUST_PROXY`; optional `PORT` (Render sets it), `PG_POOL_MAX` (default 10) and `OTP_DEMO_CONTACTS` (only used when `OTP_DEMO=true`; see "Demo login" at the top). Rules for their values: see "Before launch".
 - **Frontend:** `VITE_API_URL` (the backend's public URL), `VITE_TURNSTILE_SITE_KEY`.
 - `VITE_*` values are **baked into the bundle at build time**: a change takes effect only after a new frontend build/deploy, and that build uses whatever code is on `main` at the time.
 - Backend variables are read by the **currently deployed** code: adding, removing or renaming one (and the restart Render may do when you save) affects the running release. Removing or renaming a variable the deployed code needs can stop it from starting. No environment-variable change is automatically safe — check which code will read it.

@@ -38,17 +38,43 @@ test("S1: OTP_DEMO=true with NODE_ENV unset refuses to start (fail closed)", asy
 // A1: demo login only against a local database. Unreachable addresses: .invalid never resolves, nothing listens on port 1.
 const REMOTE_DB = "postgresql://user:secret@db.example.invalid:5432/shared?sslmode=require";
 const noSecrets = (out) => assert.doesNotMatch(out, /secret|example\.invalid|PostgreSQL connected/); // no URL, no connection
-test("A1: OTP_DEMO=true under development with a remote database refuses to start, before connecting", async () => {
+const DEMO_REFUSED = /OTP_DEMO=true with a database that isn't local is only allowed for the internal test contacts in OTP_DEMO_CONTACTS — /;
+test("A1: OTP_DEMO=true under development with a remote database and no OTP_DEMO_CONTACTS refuses to start, before connecting", async () => {
   const r = await runServer({ DATABASE_URL: REMOTE_DB, OTP_DEMO: "true", NODE_ENV: "development" });
   assert.equal(r?.code, 1);
-  assert.match(r.out, /OTP_DEMO=true is only allowed with a local database — DATABASE_URL does not point at a database on this computer/);
+  assert.match(r.out, DEMO_REFUSED);
+  assert.match(r.out, /DATABASE_URL does not point at a database on this computer \(localhost, 127\.0\.0\.1 or ::1\) and OTP_DEMO_CONTACTS is empty/);
   noSecrets(r.out);
 });
 test("A1: OTP_DEMO=true with a localhost URL whose ?host= points elsewhere refuses to start", async () => {
   const r = await runServer({ DATABASE_URL: "postgresql://user:secret@localhost:1/db?host=db.example.invalid", OTP_DEMO: "true", NODE_ENV: "development" });
   assert.equal(r?.code, 1);
-  assert.match(r.out, /OTP_DEMO=true is only allowed with a local database — DATABASE_URL sets the host in a query parameter/);
+  assert.match(r.out, DEMO_REFUSED);
+  assert.match(r.out, /DATABASE_URL sets the host in a query parameter/);
   noSecrets(r.out);
+});
+test("A1: a remote database with an empty or blank OTP_DEMO_CONTACTS refuses to start", async () => {
+  for (const list of ["", " , "]) {
+    const r = await runServer({ DATABASE_URL: REMOTE_DB, OTP_DEMO: "true", NODE_ENV: "development", OTP_DEMO_CONTACTS: list });
+    assert.equal(r?.code, 1, JSON.stringify(list));
+    assert.match(r.out, /OTP_DEMO_CONTACTS is empty/, JSON.stringify(list));
+    noSecrets(r.out);
+  }
+});
+test("A1: a remote database with an invalid OTP_DEMO_CONTACTS entry refuses to start, without printing the entries", async () => {
+  const r = await runServer({ DATABASE_URL: REMOTE_DB, OTP_DEMO: "true", NODE_ENV: "development", OTP_DEMO_CONTACTS: "9876504001, 98765, qa@example.in" });
+  assert.equal(r?.code, 1);
+  assert.match(r.out, /an entry that is not a 10-digit mobile number or an email address/);
+  assert.doesNotMatch(r.out, /9876504001|98765|qa@example/);
+  noSecrets(r.out);
+});
+test("A1: a remote database with a valid OTP_DEMO_CONTACTS passes the check in restricted mode (and only fails on connecting)", async () => {
+  const r = await runServer({ DATABASE_URL: REMOTE_DB, OTP_DEMO: "true", NODE_ENV: "development", OTP_DEMO_CONTACTS: "9876504001, Demo.Tester@Example.com" });
+  assert.equal(r?.code, 1); // .invalid can't be reached
+  assert.doesNotMatch(r.out, /Refusing to start/);
+  assert.match(r.out, /Demo login is limited to the 2 contact\(s\) in OTP_DEMO_CONTACTS/);
+  assert.match(r.out, /Could not start — PostgreSQL error/);
+  assert.doesNotMatch(r.out, /9876504001|demo\.tester/i, "allowlisted contacts printed");
 });
 test("A1: OTP_DEMO=true with a local database passes the check (and only fails on connecting)", async () => {
   const r = await runServer({ DATABASE_URL: NO_DB, OTP_DEMO: "true", NODE_ENV: "development" });

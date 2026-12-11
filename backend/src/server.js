@@ -4,7 +4,7 @@ import { connectDB, pool } from "./lib/db.js";
 import { HttpError, allowedMethods, errorHandler, session } from "./lib/http.js";
 import { captchaEnabled, captchaHostsLocalOnly, captchaTestKey } from "./lib/captcha.js";
 import { apiLimiter } from "./lib/limits.js";
-import { localDatabaseProblem } from "./lib/localDb.js";
+import { demoConfigProblem, demoContactCount, demoRestricted } from "./lib/demo.js";
 import activity from "./routes/activity.js";
 import auth from "./routes/auth.js";
 import documents from "./routes/documents.js";
@@ -72,13 +72,14 @@ if (process.env.OTP_DEMO === "true" && process.env.NODE_ENV !== "development") {
   console.error("Refusing to start: OTP_DEMO=true is only allowed with NODE_ENV=development (npm run dev). Set OTP_DEMO=false.");
   process.exit(1);
 }
-// …and only against a database on this computer (A1): demo login against a shared or production database would open
-// every real customer's account. The reason never includes the database URL.
-const demoDbProblem = process.env.OTP_DEMO === "true" && localDatabaseProblem();
-if (demoDbProblem) {
-  console.error(`Refusing to start: OTP_DEMO=true is only allowed with a local database — ${demoDbProblem}. Set OTP_DEMO=false to use this database.`);
+// …and with a database that isn't on this computer, only for the internal test contacts in OTP_DEMO_CONTACTS (A1):
+// open demo login there would open every real customer's account. Neither the database URL nor the contacts are printed.
+const demoProblem = demoConfigProblem();
+if (demoProblem) {
+  console.error(`Refusing to start: OTP_DEMO=true with a database that isn't local is only allowed for the internal test contacts in OTP_DEMO_CONTACTS — ${demoProblem}. Set OTP_DEMO=false, or list those contacts.`);
   process.exit(1);
 }
+if (demoRestricted) console.warn(`[otp] Demo login is limited to the ${demoContactCount} contact(s) in OTP_DEMO_CONTACTS (the database is not local).`);
 // Outside development a real captcha is required, failing closed like demo login (S4): no key means no captcha, and
 // Cloudflare's test keys pass everyone. Tokens are checked against CORS_ORIGIN's hostnames, so it must name the site.
 if (process.env.NODE_ENV !== "development") {

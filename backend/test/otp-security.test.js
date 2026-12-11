@@ -53,8 +53,10 @@ before(async () => {
   if (new URL(dbUrl).hostname !== "127.0.0.1") throw new Error("Refusing a non-local test database");
   ({ url: API, logs: LOGS } = await startApi({ NODE_ENV: "development", OTP_DEMO: "false", TURNSTILE_SECRET_KEY: "" }));
 });
+const extraDbs = []; // [PGlite, PGLiteSocketServer] pairs started by tests
 after(async () => {
   for (const c of servers) c.kill();
+  for (const [d, s] of extraDbs) { await within(s.stop()); await within(d.close()); }
   await within(pgServer?.stop());
   await within(db?.close());
 });
@@ -204,6 +206,105 @@ test("TRUST_PROXY=0: X-Forwarded-For is ignored entirely; the limit uses the con
   assert.match(rs[5].error, IP_LIMIT);
   // Same connection address with no header at all: the same (used-up) allowance, so the header never chose the key.
   assert.match((await sendOtpVia(direct.url)).error, IP_LIMIT);
+});
+
+/* ---------- demo login: everyone with a local database, only OTP_DEMO_CONTACTS otherwise (A1, option 2) ---------- */
+const ALLOWED_PHONE = "9876504001";
+const ALLOWED_EMAIL = "demo.tester@example.com";
+const demoEnv = { NODE_ENV: "development", OTP_DEMO: "true", TURNSTILE_SECRET_KEY: "" };
+let restricted; // { url, logs }: OTP_DEMO=true against a database the server must treat as not local
+/** A second throwaway PGlite reached at 127.0.0.2 — still this computer's loopback, but not one of the hosts the local
+ * database check accepts (localhost, 127.0.0.1, ::1), so the server runs demo login in its restricted mode. */
+async function restrictedApi() {
+  if (restricted) return restricted;
+  const d = await PGlite.create();
+  await migrate(drizzle(d), { migrationsFolder: `${BACKEND}drizzle` });
+  const port = await freePort();
+  const s = new PGLiteSocketServer({ db: d, port, host: "127.0.0.2", maxConnections: 10 });
+  await s.start();
+  extraDbs.push([d, s]);
+  const url = `postgresql://postgres:postgres@127.0.0.2:${port}/postgres`;
+  if (!new URL(url).hostname.startsWith("127.")) throw new Error("Refusing a non-loopback test database");
+  restricted = await startApi({ ...demoEnv, DATABASE_URL: url, OTP_DEMO_CONTACTS: ` ${ALLOWED_PHONE} , Demo.Tester@Example.COM` });
+  return restricted;
+}
+const demoAt = (url) => ({
+  otp: (contact) => post("/auth/otp", contact, { url }),
+  verify: (contact, otp) => post("/auth/verify", { ...contact, otp }, { url }),
+});
+
+test("demo (local database): unchanged — any contact gets the code on screen and any 6 digits log in", async () => {
+  const local = await startApi(demoEnv); // the main throwaway database, at 127.0.0.1
+  const api = demoAt(local.url);
+  const r = await api.otp({ phone: "9876504101" });
+  assert.match(r.json?.devOtp ?? "", /^\d{6}$/);
+  assert.equal((await api.verify({ phone: "9876504101" }, "000000")).status, 200);
+  assert.doesNotMatch(local.logs.join(""), /limited to the/);
+});
+
+test("demo (restricted): the server starts limited to the allowlist, without printing it", async () => {
+  const { logs } = await restrictedApi();
+  const out = logs.join("");
+  assert.match(out, /Demo login is limited to the 2 contact\(s\) in OTP_DEMO_CONTACTS/);
+  assert.doesNotMatch(out, /9876504001|demo\.tester/i);
+});
+
+test("demo (restricted): an allowlisted phone gets the code on screen and any 6 digits log in", async () => {
+  const api = demoAt((await restrictedApi()).url);
+  const r = await api.otp({ phone: ` ${ALLOWED_PHONE} ` });
+  assert.equal(r.status, 200);
+  assert.match(r.json?.devOtp ?? "", /^\d{6}$/);
+  const v = await api.verify({ phone: ALLOWED_PHONE }, "000000");
+  assert.equal(v.status, 200, v.text);
+  assert.ok(v.json.token);
+});
+
+test("demo (restricted): an allowlisted email works whatever its case and spaces", async () => {
+  const { url } = await restrictedApi();
+  const api = demoAt(url);
+  const r = await api.otp({ email: "  DEMO.tester@Example.COM " });
+  assert.match(r.json?.devOtp ?? "", /^\d{6}$/);
+  const v = await api.verify({ email: "Demo.Tester@example.com" }, "123456");
+  assert.equal(v.status, 200, v.text);
+  const me = await fetch(`${url}/auth/me`, { headers: { Authorization: `Bearer ${v.json.token}` } }).then((x) => x.json());
+  assert.equal(me.user.email, ALLOWED_EMAIL);
+});
+
+test("demo (restricted): anyone else gets no code and can't log in with arbitrary digits", async () => {
+  const api = demoAt((await restrictedApi()).url);
+  for (const contact of [{ phone: "9876504002" }, { phone: "9876504010" }, { email: "customer@example.com" }]) {
+    const r = await api.otp(contact);
+    assert.equal(r.status, 200, JSON.stringify(contact));
+    assert.deepEqual(Object.keys(r.json).sort(), ["channel", "expiresIn", "sent"], JSON.stringify(contact));
+    for (const guess of ["000000", "123456"]) {
+      const v = await api.verify(contact, guess);
+      assert.equal(v.status, 400, `${JSON.stringify(contact)} ${guess}`);
+      assert.equal(v.json?.token, undefined);
+    }
+  }
+});
+
+test("demo (restricted): look-alike contacts are not allowlisted (no partial, substring or case tricks beyond normalising)", async () => {
+  const api = demoAt((await restrictedApi()).url);
+  for (const email of ["demo.tester@example.co", "xdemo.tester@example.com", "demo.tester@example.com.evil.in", "demo.tester+1@example.com"]) {
+    const r = await api.otp({ email });
+    assert.equal(r.json?.devOtp, undefined, email);
+    assert.equal((await api.verify({ email }, "000000")).status, 400, email);
+  }
+  for (const phone of ["98765040011", "+919876504001", "987650400"]) { // not valid numbers at all: refused before any code
+    assert.equal((await api.otp({ phone })).status, 400, phone);
+    assert.equal((await api.verify({ phone }, "000000")).status, 400, phone);
+  }
+});
+
+test("demo (restricted): no code is ever written to the log, not even an allowlisted one", async () => {
+  const { url, logs } = await restrictedApi();
+  const code = (await demoAt(url).otp({ email: ALLOWED_EMAIL })).json?.devOtp;
+  assert.match(code ?? "", /^\d{6}$/);
+  await sleep(300);
+  const out = logs.join("");
+  assert.doesNotMatch(out, /\[otp\] .*→/); // the local-development code line ("[otp] <contact> → <code>")
+  assert.ok(!out.includes(code), "code in the server log");
 });
 
 /* ---------- a used code can't be used again ---------- */

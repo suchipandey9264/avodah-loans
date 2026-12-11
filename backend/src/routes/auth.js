@@ -5,14 +5,14 @@ import { z } from "zod";
 import { otps, sessions, users } from "../db/schema.js";
 import { requireCaptcha } from "../lib/captcha.js";
 import { db } from "../lib/db.js";
+import { demoFor, demoLogsCodes } from "../lib/demo.js";
 import { HttpError, SESSION_IDLE_MS, publicUser, requireUser, sha256 } from "../lib/http.js";
 import { otpContactLimiter, otpDailyLimiter, otpIpLimiter, verifyLimiter } from "../lib/limits.js";
 import { email, parse, phone, verifyBody } from "../lib/validate.js";
 
 const r = Router();
-// Demo mode (any 6 digits log in) needs OTP_DEMO=true AND NODE_ENV=development (`npm run dev`); server.js refuses
-// to start with OTP_DEMO=true anywhere else (S1).
-export const DEMO = process.env.OTP_DEMO === "true" && process.env.NODE_ENV === "development";
+// Demo mode (any 6 digits log in) needs OTP_DEMO=true AND NODE_ENV=development; with a database that isn't local it
+// applies only to the contacts in OTP_DEMO_CONTACTS (lib/demo.js). server.js refuses to start in any other case (S1, A1).
 const OTP_TTL = 5 * 60 * 1000;
 // Wrong guesses per live code window (carried over on resend); with the send caps (3 per 10 min, 10 per day, after the
 // captcha) that is at most ~50 guesses a day per number. No longer lock: it would mostly let attackers lock users out.
@@ -52,8 +52,9 @@ r.post("/otp", otpIpLimiter, requireCaptcha("otp"), otpContactLimiter, otpDailyL
     throw new HttpError(429, `Too many incorrect codes — try again in ${minutes} minute${minutes > 1 ? "s" : ""}`);
   }
   // TODO: send `code` by SMS (MSG91, Twilio…) when field === "phone", or by email (Resend, SES, Nodemailer…) when "email".
-  if (DEMO) console.log(`[otp] ${value} → ${code}`);
-  res.json({ sent: true, channel: field, expiresIn: OTP_TTL / 1000, ...(DEMO && { devOtp: code }) });
+  const demo = demoFor(value); // everyone else: the code is never logged or returned
+  if (demo && demoLogsCodes) console.log(`[otp] ${value} → ${code}`);
+  res.json({ sent: true, channel: field, expiresIn: OTP_TTL / 1000, ...(demo && { devOtp: code }) });
 });
 
 /** POST /api/auth/verify { phone | email, otp, name? } → { token, user } */
@@ -61,8 +62,8 @@ r.post("/verify", verifyLimiter, async (req, res) => {
   const { field, value } = identify(req.body);
   const { otp, name } = parse(verifyBody, req.body);
 
-  // Demo mode mirrors the old front-end behaviour: any 6 digits work.
-  if (!DEMO) {
+  // Demo mode mirrors the old front-end behaviour: any 6 digits work — only for the contacts demo mode covers.
+  if (!demoFor(value)) {
     const [entry] = await db
       .update(otps)
       .set({ tries: sql`${otps.tries} + 1` })
