@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { CONTACT, FAQS } from "../lib/content";
+import { FAQS, telHref, useContact } from "../lib/content";
 import { gsap, useGSAP, MOTION_OK } from "../lib/motion";
 import { Accordion } from "../components/Faq";
 import { CallbackForm } from "../components/Cta";
@@ -26,13 +26,15 @@ const CATS = [
 ];
 
 export default function Support() {
+  const CONTACT = useContact();
   const [q, setQ] = useState("");
   const [cat, setCat] = useState("all");
   const root = useRef(null);
 
   const items = useMemo(() => {
-    const s = q.trim().toLowerCase();
-    return ALL.filter((f) => (cat === "all" || f.cat === cat) && (!s || (f.q + f.a).toLowerCase().includes(s)));
+    // Every word must appear, in any order (FSA-18): "home loan documents" finds "What documents are required for a home loan?".
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    return ALL.filter((f) => (cat === "all" || f.cat === cat) && words.every((w) => (f.q + " " + f.a).toLowerCase().includes(w)));
   }, [q, cat]);
 
   useGSAP(
@@ -73,7 +75,7 @@ export default function Support() {
       <section className="container-x relative -mt-14">
         <ul className="grid gap-4 md:grid-cols-3">
           {[
-            { icon: "PhoneCall", t: "Call an advisor", d: "Mon–Sat, 9am–7pm", href: `tel:${CONTACT.phone.replace(/\s/g, "")}`, cta: CONTACT.phone },
+            { icon: "PhoneCall", t: "Call an advisor", d: CONTACT.supportHours, href: telHref(CONTACT.phone), cta: CONTACT.phone },
             { icon: "Mail", t: "Email us", d: "We reply within one working day", href: `mailto:${CONTACT.email}`, cta: CONTACT.email },
             { icon: "Calculator", t: "Self-serve tools", d: "EMI and credit score calculators", to: "/emi-calculator", cta: "Open calculators" },
           ].map((c) => {

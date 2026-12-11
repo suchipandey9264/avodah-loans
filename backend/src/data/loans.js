@@ -166,13 +166,14 @@ export function getOffers({ type, amount, tenure, annualIncome }, emiFn, lenders
   const monthlyIncome = annualIncome / 12;
   return lenders.flatMap((l) => {
     const p = l.products.find((x) => x.type === type);
-    if (!p || tenure > p.maxTenure) return [];
+    if (!p || tenure > p.maxTenure || tenure < (p.minTenure ?? 1)) return [];
     const loanAmount = Math.min(amount, p.maxAmount);
     const emi = emiFn(loanAmount, p.rate, tenure * 12);
-    // Lenders typically cap total EMI at ~50% of monthly income (FOIR).
-    const eligible = monthlyIncome > 0 && emi <= monthlyIncome * 0.5;
+    // Lenders typically cap total EMI at ~50% of monthly income (FOIR); CRM product rules add a minimum annual income
+    // (INT-07). minCibil can't be applied: the website doesn't ask for a credit score.
+    const eligible = monthlyIncome > 0 && emi <= monthlyIncome * 0.5 && annualIncome >= (p.minIncome ?? 0);
     return [{
-      id: l.id, name: l.name, fullName: l.fullName ?? l.name, logo: l.logo, kind: l.kind, fee: l.fee,
+      id: l.id, name: l.name, fullName: l.fullName ?? l.name, logo: l.logo, kind: l.kind, fee: p.processingFee ?? l.fee,
       rate: p.rate, maxAmount: p.maxAmount, maxTenure: p.maxTenure, features: p.features,
       loanAmount, emi, eligible, cappedAmount: amount > p.maxAmount,
     }];

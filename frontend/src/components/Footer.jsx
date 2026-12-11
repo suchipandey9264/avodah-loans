@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { CONTACT } from "../lib/content";
+import { telHref, useContact } from "../lib/content";
 import { LOAN_TYPES } from "../lib/loans";
 import { Icon, Logo } from "./ui";
 
@@ -10,6 +10,7 @@ const COLS = [
 ];
 
 export default function Footer() {
+  const CONTACT = useContact();
   return (
     <footer className="relative overflow-hidden bg-brand-950 pt-6 text-white">
       <div className="container-x grid gap-6 pb-6 md:grid-cols-2 lg:grid-cols-[1.4fr_1fr_1fr_1fr]">
@@ -17,7 +18,7 @@ export default function Footer() {
           <Logo tone="light" className="h-7" />
           <p className="mt-2.5 max-w-xs text-[13px] text-brand-200">Search, compare and apply for loans from 50+ banks & NBFCs — free, fast and fully digital.</p>
           <ul className="mt-3 grid gap-1.5 text-[13px]">
-            <li><a href={`tel:${CONTACT.phone.replace(/\s/g, "")}`} className="inline-flex items-center gap-2.5 text-brand-100 hover:text-white"><Icon name="Phone" size={14} className="text-flame-400" />{CONTACT.phone}</a></li>
+            <li><a href={telHref(CONTACT.phone)} className="inline-flex items-center gap-2.5 text-brand-100 hover:text-white"><Icon name="Phone" size={14} className="text-flame-400" />{CONTACT.phone}</a></li>
             <li><a href={`mailto:${CONTACT.email}`} className="inline-flex items-center gap-2.5 text-brand-100 hover:text-white"><Icon name="Mail" size={14} className="text-flame-400" />{CONTACT.email}</a></li>
             <li className="inline-flex items-center gap-2.5 text-brand-100"><Icon name="MapPin" size={14} className="text-flame-400" />{CONTACT.city}</li>
           </ul>

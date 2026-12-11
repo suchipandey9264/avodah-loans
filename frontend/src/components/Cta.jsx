@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { CONTACT, TESTIMONIALS } from "../lib/content";
+import { TESTIMONIALS, telHref, useContact } from "../lib/content";
 import { Link } from "react-router-dom";
 import { logCallback } from "../lib/activity";
 import { api } from "../lib/api";
@@ -57,7 +57,7 @@ export function CallbackForm({ stacked = false }) {
         {busy ? "Sending…" : <>Call me back <Icon name="PhoneCall" size={16} /></>}
       </button>
       <p id="cb-err" role="alert" className={`text-sm text-flame-400 empty:hidden ${span}`}>{message}</p>
-      <Captcha ref={captcha} theme="dark" className={`empty:hidden ${span}`} />
+      <Captcha ref={captcha} action="callback" theme="dark" className={`empty:hidden ${span}`} />
     </form>
   );
 }
@@ -65,6 +65,7 @@ export function CallbackForm({ stacked = false }) {
 const PERKS = ["100% free advice", "No impact on credit score", "50+ banks & NBFCs"];
 
 export default function Cta() {
+  const CONTACT = useContact();
   return (
     <section id="contact" className="px-3 pb-8 sm:px-5 sm:pb-10">
       <div className="relative mx-auto max-w-7xl overflow-hidden rounded-[28px] bg-gradient-to-br from-brand-950 via-brand-900 to-brand-700 px-6 py-8 text-white sm:px-10 sm:py-10 lg:px-12">
@@ -101,7 +102,7 @@ export default function Cta() {
               <Link to="/search" className="btn-accent">
                 Search Loan <Icon name="ArrowRight" size={16} />
               </Link>
-              <a href={`tel:${CONTACT.phone.replace(/\s/g, "")}`} className="btn-ghost border-white/30 text-white hover:bg-white/10">
+              <a href={telHref(CONTACT.phone)} className="btn-ghost border-white/30 text-white hover:bg-white/10">
                 <Icon name="Phone" size={16} /> {CONTACT.phone}
               </a>
             </div>

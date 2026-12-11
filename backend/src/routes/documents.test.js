@@ -1,7 +1,7 @@
 // Run: node --test src/routes/documents.test.js
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cleanName, sniff } from "./documents.js";
+import { cleanName, sniff, storedName } from "./documents.js";
 
 test("sniff detects file type from content, not the name", () => {
   assert.equal(sniff(Buffer.from("%PDF-1.7\n")), "application/pdf");
@@ -17,4 +17,17 @@ test("cleanName strips folders and unsafe characters", () => {
   assert.equal(cleanName(""), "document");
   assert.equal(cleanName("x".repeat(200) + ".pdf").length, 120);
   assert.ok(cleanName("x".repeat(200) + ".pdf").endsWith(".pdf"));
+});
+
+test("storedName makes the extension match the detected type (SEC-09)", () => {
+  assert.equal(storedName("x.html", "application/pdf"), "x.pdf");
+  assert.equal(storedName("", "application/pdf"), "document.pdf");
+  assert.equal(storedName("scan", "image/png"), "scan.png");
+  assert.equal(storedName("pan.PDF", "application/pdf"), "pan.PDF");
+  assert.equal(storedName("photo.jpeg", "image/jpeg"), "photo.jpeg");
+  assert.equal(storedName("photo.jpg", "image/jpeg"), "photo.jpg");
+  assert.equal(storedName("photo.png", "image/jpeg"), "photo.jpg");
+  assert.equal(storedName(".pdf", "image/png"), "document.png");
+  const long = storedName("x".repeat(200) + ".exe", "application/pdf");
+  assert.ok(long.length <= 120 && long.endsWith(".pdf"));
 });

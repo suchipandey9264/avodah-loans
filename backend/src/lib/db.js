@@ -1,11 +1,7 @@
-import { fileURLToPath } from "node:url";
 import { lt } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
-import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import * as schema from "../db/schema.js";
-
-const MIGRATIONS = fileURLToPath(new URL("../../drizzle", import.meta.url));
 
 // Hosted databases (Neon, Supabase, Render external URLs) need SSL — add ?sslmode=require to DATABASE_URL.
 // Keep idle connections for 5 minutes (pg's default is 10s): reconnecting to a far-away database costs ~1s of TLS + auth.
@@ -20,11 +16,13 @@ export const db = drizzle(pool, { schema });
 
 let purgeTimer;
 
-/** Connects, applies pending migrations from ./drizzle, and starts the expired-OTP/session cleanup. */
+/**
+ * Connects and starts the expired-OTP/session cleanup. It does not migrate (D2): the database is shared with the CRM,
+ * whose repo owns the schema; `npm run db:migrate` applies this repo's migrations only when run on purpose.
+ */
 export async function connectDB() {
   if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is not set in backend/.env (your PostgreSQL connection string)");
   await pool.query("select 1");
-  await migrate(db, { migrationsFolder: MIGRATIONS });
   const { rows } = await pool.query("select current_database() as name");
   console.log(`PostgreSQL connected (db: ${rows[0].name})`);
 

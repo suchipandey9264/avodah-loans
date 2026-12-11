@@ -126,7 +126,7 @@ function ReportForm() {
       <button disabled={busy} className="btn-primary mt-1 w-full disabled:opacity-60">
         {busy ? "Sending…" : <>Get my free report <Icon name="ArrowRight" size={18} /></>}
       </button>
-      <Captcha ref={captcha} className="flex justify-center empty:hidden" />
+      <Captcha ref={captcha} action="credit_report" className="flex justify-center empty:hidden" />
     </form>
   );
 }

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, count, desc, eq, isNull } from "drizzle-orm";
+import { and, count, desc, eq, isNull, sql } from "drizzle-orm";
 import express, { Router } from "express";
 import { DOCUMENT_TYPES, documents, timelineEvents } from "../db/crm.js";
 import { db } from "../lib/db.js";
@@ -11,6 +11,9 @@ import { HttpError, requireUser } from "../lib/http.js";
 const r = Router();
 const MAX_BYTES = 5 * 1024 * 1024; // the CRM's documents_size_check allows up to 5 MB
 const MAX_FILES = 30;
+// Uploads per customer in any rolling 24 hours, deleted ones included: a delete keeps the file (soft delete), so without
+// this, upload → delete → upload could fill the shared database without limit (A2).
+const MAX_PER_DAY = 20;
 
 /** The file type from its first bytes (same rule as the CRM). The browser's Content-Type and file name can't be trusted. */
 export function sniff(buf) {
@@ -23,6 +26,16 @@ export function sniff(buf) {
 /** Base name only, with the CRM's safe character set, at most 120 characters (keeping the extension). */
 export const cleanName = (s) =>
   (String(s ?? "").split(/[\\/]/).pop().trim().replace(/[^\w.\- ()]/g, "_").slice(-120)) || "document";
+
+const EXT = { "application/pdf": [".pdf"], "image/jpeg": [".jpg", ".jpeg"], "image/png": [".png"] };
+/** The cleaned name, ending with an extension that matches the detected type (SEC-09): "x.html" holding a PDF is stored as "x.pdf". */
+export function storedName(s, mime) {
+  const name = cleanName(s);
+  const exts = EXT[mime];
+  if (exts.some((e) => name.toLowerCase().endsWith(e))) return name;
+  const base = name.replace(/\.[^.]*$/, "") || "document";
+  return base.slice(0, 120 - exts[0].length) + exts[0];
+}
 
 const meta = {
   id: documents.id, kind: documents.docType, name: documents.fileName, mime: documents.mimeType, size: documents.sizeBytes,
@@ -48,15 +61,22 @@ r.post("/me/documents", requireUser, express.raw({ type: () => true, limit: MAX_
   const mime = sniff(data);
   if (!mime) throw new HttpError(415, "Only PDF, JPG or PNG files can be uploaded");
 
-  const live = and(eq(documents.customerId, req.user.id), isNull(documents.deletedAt));
-  const [{ n }] = await db.select({ n: count() }).from(documents).where(live);
-  if (n >= MAX_FILES) throw new HttpError(429, `You can keep up to ${MAX_FILES} documents — delete one to upload another`);
   const sha256 = createHash("sha256").update(data).digest("hex");
-  const [dup] = await db.select({ id: documents.id }).from(documents).where(and(live, eq(documents.sha256, sha256))).limit(1);
-  if (dup) throw new HttpError(409, "You’ve already uploaded this exact file");
-
-  const fileName = cleanName(req.query.name);
+  const fileName = storedName(req.query.name, mime);
   const doc = await db.transaction(async (tx) => {
+    // One upload at a time per customer (A8): parallel requests wait here, so the checks below see each other's inserts.
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`doc:${req.user.id}`}))`);
+    const mineAll = eq(documents.customerId, req.user.id);
+    const live = and(mineAll, isNull(documents.deletedAt));
+    const [{ n }] = await tx.select({ n: count() }).from(documents).where(live);
+    if (n >= MAX_FILES) throw new HttpError(429, `You can keep up to ${MAX_FILES} documents — delete one to upload another`);
+    const [dup] = await tx.select({ id: documents.id }).from(documents).where(and(live, eq(documents.sha256, sha256))).limit(1);
+    if (dup) throw new HttpError(409, "You’ve already uploaded this exact file");
+    // Database time on both sides (created_at defaults to now()), so the server's clock plays no part.
+    const [{ today }] = await tx.select({ today: count() }).from(documents)
+      .where(and(mineAll, sql`${documents.createdAt} > now() - interval '24 hours'`));
+    if (today >= MAX_PER_DAY) throw new HttpError(429, "You've uploaded a lot today. Please try again tomorrow.");
+
     const [row] = await tx.insert(documents)
       .values({ customerId: req.user.id, docType: kind, fileName, mimeType: mime, sizeBytes: data.length, sha256, content: data, uploadedBy: req.user.id })
       .returning(meta);

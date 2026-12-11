@@ -2,11 +2,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { contactLabel, useAuth } from "../lib/auth";
 import { api, getToken } from "../lib/api";
-import { clearActivity, removeSearch, toggleSaved, updateProfile, useActivity } from "../lib/activity";
-import { EMPLOYMENT, LENDERS, LOAN_TYPES, empById, loanById } from "../lib/loans";
+import { clearActivity, reloadActivity, removeSearch, toggleSaved, updateProfile, useActivity } from "../lib/activity";
+import { EMPLOYMENT, LOAN_TYPES, empById, loanById, useLenders } from "../lib/loans";
 import { formatINR, formatShort } from "../lib/emi";
+import { emailSchema, panSchema, phoneSchema, pincodeSchema } from "../lib/schemas";
 import { gsap, useGSAP, MOTION_OK } from "../lib/motion";
-import { Icon, LoanIcon } from "../components/ui";
+import { Icon, LenderLogo, LoanIcon } from "../components/ui";
 
 const TABS = [
   { id: "overview", label: "Overview", icon: "LayoutDashboard" },
@@ -20,7 +21,6 @@ const TABS = [
 ];
 
 const STAGES = ["Submitted", "Advisor call", "Documents", "Sanction", "Disbursal"];
-const BANKS = LENDERS.filter((l) => l.kind.includes("Bank")).map((l) => l.name).sort();
 const BORROW_TYPES = ["home", "lap", "business", "car", "personal", "education"];
 const EXPERIENCE = ["Less than 1 year", "1–2 years", "2–3 years", "3–5 years", "5–10 years", "10+ years"];
 
@@ -35,10 +35,19 @@ function ago(ts) {
 }
 const dateFmt = new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", year: "numeric" });
 const inr = new Intl.NumberFormat("en-IN");
-/** Saves to the account; `onError` gets the server's message (the change is still kept on this device). */
-const syncProfile = (p, onError) => {
-  if (getToken()) api.updateProfile(p).catch((err) => onError?.(`Saved on this device only — ${err.message}`));
-};
+/** A search's best rate; null when it found no offers (F7). */
+const pct = (rate) => (Number.isFinite(rate) ? `${rate.toFixed(2)}%` : "—");
+/**
+ * Saves to the account, then shows what the server stored; throws the server's message, leaving the screen unchanged
+ * (FSA-05, FSA-06). The offline demo (no token) saves `local` on this device only.
+ */
+async function saveProfile(patch, local = patch) {
+  if (!getToken()) return updateProfile(local);
+  const { profile } = await api.updateProfile(patch);
+  updateProfile(profile);
+}
+// The same rules as the server (backend/src/lib/validate.js), checked before sending.
+const PROFILE_RULES = { pan: panSchema, phone: phoneSchema, email: emailSchema, pincode: pincodeSchema };
 
 /** Monthly income lenders will use, from the employment details. */
 function monthlyIncome(e = {}) {
@@ -66,7 +75,11 @@ function Empty({ icon, title, text, to, cta }) {
   );
 }
 
-const lenderByName = (name) => LENDERS.find((l) => l.name === name);
+
+// CRM lead statuses as the customer sees them (F10). A status the CRM adds later shows as "In progress".
+const REQUEST_STATUS = { new: "New request", contacted: "Contacted", interested: "Interested", docs_pending: "Documents pending", qualified: "Qualified", converted: "Converted", lost: "Request closed" };
+// Requests from the server carry a CRM status; the offline demo's browser-only requests have none ("Requested").
+const requestStatus = (r) => (r.status ? REQUEST_STATUS[r.status] ?? "In progress" : "Requested");
 
 /** One request type (credit reports, callbacks): what it is, past requests with status, and how to make one. */
 function RequestCard({ icon, tone, title, sub, list, label, to, cta }) {
@@ -86,13 +99,13 @@ function RequestCard({ icon, tone, title, sub, list, label, to, cta }) {
       {list.length ? (
         <ul className="mt-4 grid gap-2">
           {list.map((r) => (
-            <li key={r.ts} className="flex items-center gap-3 rounded-xl bg-brand-50/50 px-3 py-2.5">
+            <li key={r.ref ?? r.ts} className="flex items-center gap-3 rounded-xl bg-brand-50/50 px-3 py-2.5">
               <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-white text-brand-700 ring-1 ring-brand-100"><Icon name="Check" size={14} strokeWidth={2.5} /></span>
               <span className="min-w-0 flex-1 leading-tight">
                 <span className="block truncate text-sm font-medium">{label(r)}</span>
                 <span className="text-xs text-muted">{ago(r.ts)}</span>
               </span>
-              <span className="shrink-0 rounded-full bg-white px-2.5 py-0.5 text-xs font-semibold text-brand-700 ring-1 ring-brand-200">Requested</span>
+              <span className="shrink-0 rounded-full bg-white px-2.5 py-0.5 text-xs font-semibold text-brand-700 ring-1 ring-brand-200">{requestStatus(r)}</span>
             </li>
           ))}
         </ul>
@@ -109,6 +122,7 @@ function RequestCard({ icon, tone, title, sub, list, label, to, cta }) {
 
 /** Comparisons the user opened on the offers page: loan type, the lenders side by side, and a way back in. */
 function Comparisons({ list }) {
+  const { lenders } = useLenders();
   return (
     <section className="dash-anim rounded-2xl border border-line bg-white p-4 sm:p-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -144,13 +158,13 @@ function Comparisons({ list }) {
                 {/* Lenders side by side, "vs" between them */}
                 <ol className="mt-3 flex flex-wrap items-center gap-2" aria-label="Lenders compared">
                   {c.names.map((name, i) => {
-                    const l = lenderByName(name);
+                    const l = lenders?.find((x) => x.name === name);
                     return (
                       <li key={name} className="flex items-center gap-2">
                         {i > 0 && <span aria-hidden="true" className="grid size-6 place-items-center rounded-full bg-brand-700 text-[10px] font-bold text-white">vs</span>}
                         <span className="flex items-center gap-2 rounded-lg bg-white py-1.5 pr-3 pl-1.5 ring-1 ring-line">
                           <span className="grid h-7 w-10 place-items-center">
-                            {l ? <img src={`/bank-logos/${l.logo}.png`} alt="" className="max-h-full max-w-full object-contain" /> : <Icon name="Landmark" size={16} className="text-muted" />}
+                            {l ? <LenderLogo logo={l.logo} name={l.name} className="max-h-full max-w-full object-contain" /> : <Icon name="Landmark" size={16} className="text-muted" />}
                           </span>
                           <span className="text-sm font-medium">{name}</span>
                         </span>
@@ -247,14 +261,21 @@ function Fieldset({ icon, title, sub, children }) {
   );
 }
 
+// The CRM stage (or, for older rows, the customer-facing status) → index of the STAGES step in progress; 5 = all done.
+const STAGE_STEP = { new: 1, login: 1, documents: 2, credit_review: 3, sanctioned: 4, disbursed: 5 };
+const STATUS_STEP = { submitted: 1, in_review: 2, approved: 4, disbursed: 5 };
+
 function ApplicationCard({ a }) {
   const t = loanById(a.type);
-  const stage = 1; // submitted is complete; advisor call is next
+  const { lenders } = useLenders();
+  const logo = a.logo ?? lenders?.find((l) => l.id === a.lenderId)?.logo; // applications from the server carry no logo
+  const rejected = (a.stage ?? a.status) === "rejected";
+  const stage = STAGE_STEP[a.stage] ?? STATUS_STEP[a.status] ?? 1;
   return (
     <li className="dash-anim rounded-2xl border border-line bg-white p-4 sm:p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <Link to={`/lenders/${a.lenderId}`} className="flex items-center gap-3">
-          <span className="grid h-12 w-16 shrink-0 place-items-center rounded-xl bg-white p-1 ring-1 ring-line"><img src={`/bank-logos/${a.logo}.png`} alt="" className="max-h-full max-w-full object-contain" /></span>
+          <span className="grid h-12 w-16 shrink-0 place-items-center rounded-xl bg-white p-1 ring-1 ring-line">{logo ? <LenderLogo logo={logo} name={a.name} className="max-h-full max-w-full object-contain" /> : <Icon name="Landmark" size={20} className="text-muted" />}</span>
           <span className="leading-tight">
             <span className="block font-bold hover:text-brand-700">{a.name}</span>
             <span className="text-sm text-muted">{t.label} · applied {ago(a.ts)}</span>
@@ -264,13 +285,14 @@ function ApplicationCard({ a }) {
       </div>
       <dl className="mt-4 grid grid-cols-3 gap-3 text-sm">
         <div><dt className="text-xs text-muted">Amount</dt><dd className="font-semibold tabular-nums">{formatShort(a.amount)}</dd></div>
-        <div><dt className="text-xs text-muted">Rate from</dt><dd className="font-semibold tabular-nums">{a.rate.toFixed(2)}%</dd></div>
-        <div><dt className="text-xs text-muted">EMI · {a.tenure} yrs</dt><dd className="font-semibold tabular-nums">{formatINR(a.emi)}</dd></div>
+        {/* Files created by CRM staff can have no rate or EMI yet */}
+        <div><dt className="text-xs text-muted">Rate from</dt><dd className="font-semibold tabular-nums">{a.rate != null ? `${a.rate.toFixed(2)}%` : "—"}</dd></div>
+        <div><dt className="text-xs text-muted">EMI · {a.tenure} yrs</dt><dd className="font-semibold tabular-nums">{a.emi ? formatINR(a.emi) : "—"}</dd></div>
       </dl>
       <ol className="mt-4 grid grid-cols-5 gap-1" aria-label="Application progress">
         {STAGES.map((s, i) => {
           const done = i < stage;
-          const current = i === stage;
+          const current = !rejected && i === stage; // a rejected file has no step in progress
           return (
             <li key={s} className="text-center" aria-current={current ? "step" : undefined}>
               <span className={`block h-1.5 rounded-full ${done ? "bg-success" : current ? "bg-brand-500" : "bg-line"}`} />
@@ -281,7 +303,22 @@ function ApplicationCard({ a }) {
           );
         })}
       </ol>
-      <p className="mt-4 flex items-center gap-2 rounded-xl bg-brand-50 px-3 py-2 text-sm text-brand-800 ring-1 ring-brand-100"><Icon name="PhoneCall" size={16} className="shrink-0" /> <span>Next: a loan advisor will call you. <Link to={`/dashboard?tab=documents&loan=${a.type}`} className="font-semibold underline">Upload your documents</Link> to speed it up.</span></p>
+      {rejected ? (
+        <p className="mt-4 flex items-center gap-2 rounded-xl bg-red-50 px-3 py-2 text-sm text-red-800 ring-1 ring-red-200"><Icon name="TriangleAlert" size={16} className="shrink-0" /> <span>{a.name} couldn’t approve this application. <Link to={`/search?type=${a.type}`} className="font-semibold underline">Compare other offers</Link> or talk to your advisor.</span></p>
+      ) : stage === 5 ? (
+        <p className="mt-4 flex items-center gap-2 rounded-xl bg-green-50 px-3 py-2 text-sm text-success ring-1 ring-green-200"><Icon name="CircleCheck" size={16} className="shrink-0" /> <span>Loan disbursed.</span></p>
+      ) : (
+        <p className="mt-4 flex items-center gap-2 rounded-xl bg-brand-50 px-3 py-2 text-sm text-brand-800 ring-1 ring-brand-100">
+          <Icon name={stage === 1 ? "PhoneCall" : "Clock"} size={16} className="shrink-0" />
+          {stage === 1 ? (
+            <span>Next: a loan advisor will call you. <Link to={`/dashboard?tab=documents&loan=${a.type}`} className="font-semibold underline">Upload your documents</Link> to speed it up.</span>
+          ) : stage === 2 ? (
+            <span>Next: documents. <Link to={`/dashboard?tab=documents&loan=${a.type}`} className="font-semibold underline">Upload your documents</Link> so {a.name} can review them.</span>
+          ) : (
+            <span>Next: {STAGES[stage].toLowerCase()}. Your advisor will keep you posted.</span>
+          )}
+        </p>
+      )}
     </li>
   );
 }
@@ -486,20 +523,36 @@ function DocumentsForm({ group = "salaried", loan, onLoan, onSaved }) {
 
 function EmploymentForm({ profile, onSaved }) {
   const [emp, setEmp] = useState(profile.emp || "");
+  const [saving, setSaving] = useState(false);
   const e = profile.employment ?? {};
   const [income, setIncome] = useState(monthlyIncome(e));
   const [emis, setEmis] = useState(Number(e.existingEmi) || 0);
   const info = empById(emp);
+  const { lenders } = useLenders();
+  // Banks from the CRM's lender list. The saved bank stays an option even if it's no longer listed (renamed, deactivated
+  // or still loading), so saving this form never changes it.
+  const banks = [...new Set([...(lenders ?? []).filter((l) => l.kind?.includes("Bank")).map((l) => l.name), e.salaryBank].filter((b) => b && b !== "Other bank"))].sort();
   const group = info?.group;
   const est = eligibleAmount(income, emis);
 
-  const save = (ev) => {
+  const save = async (ev) => {
     ev.preventDefault();
-    const data = Object.fromEntries([...new FormData(ev.currentTarget)].map(([k, v]) => [k, String(v).trim()]).filter(([, v]) => v !== ""));
-    const patch = { emp, employment: { ...data, updatedAt: Date.now() } };
-    updateProfile(patch);
-    syncProfile(patch, onSaved);
-    onSaved("Employment details saved");
+    const form = Object.fromEntries([...new FormData(ev.currentTarget)].map(([k, v]) => [k, String(v).trim()]));
+    const updatedAt = Date.now();
+    // Only what was edited ("" clears a field): the server merges it, so an untouched field can't overwrite a newer
+    // CRM correction (INT-03, B-5). Switching type clears the old type's fields on the server.
+    const changed = Object.fromEntries(Object.entries(form).filter(([k, v]) => v !== String(e[k] ?? "")));
+    const patch = { ...(emp !== (profile.emp || "") && { emp }), employment: { ...changed, updatedAt } };
+    const local = { emp, employment: { ...Object.fromEntries(Object.entries(form).filter(([, v]) => v !== "")), updatedAt } };
+    setSaving(true);
+    try {
+      await saveProfile(patch, local);
+      onSaved("Employment details saved");
+    } catch (err) {
+      onSaved(err.message, true);
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -537,7 +590,7 @@ function EmploymentForm({ profile, onSaved }) {
             <Text label="Designation" name="designation" defaultValue={e.designation} autoComplete="organization-title" />
             <Rupees label="Net monthly salary (in hand)" name="monthlySalary" defaultValue={e.monthlySalary} onValue={setIncome} />
             <Select label="Salary received via" name="salaryMode" defaultValue={e.salaryMode} options={["Bank transfer", "Cheque", "Cash"]} />
-            <Select label="Salary account bank" name="salaryBank" defaultValue={e.salaryBank} options={[...BANKS, "Other bank"]} />
+            <Select label="Salary account bank" name="salaryBank" defaultValue={e.salaryBank} options={[...banks, "Other bank"]} />
             <Select label="Total work experience" name="experience" defaultValue={e.experience} options={EXPERIENCE} />
             <Select label="Years in current job" name="currentJobYears" defaultValue={e.currentJobYears} options={EXPERIENCE} />
             <Text label="Office pincode" name="officePincode" defaultValue={e.officePincode} inputMode="numeric" maxLength={6} pattern="[1-9][0-9]{5}" title="6-digit pincode" />
@@ -584,7 +637,7 @@ function EmploymentForm({ profile, onSaved }) {
             <Text label="Former employer" name="company" defaultValue={e.company} autoComplete="organization" className="sm:col-span-2" />
             <Rupees label="Monthly pension" name="monthlyPension" defaultValue={e.monthlyPension} onValue={setIncome} />
             <Select label="Pension received via" name="salaryMode" defaultValue={e.salaryMode} options={["Bank transfer", "Cheque"]} />
-            <Select label="Pension account bank" name="salaryBank" defaultValue={e.salaryBank} options={[...BANKS, "Other bank"]} />
+            <Select label="Pension account bank" name="salaryBank" defaultValue={e.salaryBank} options={[...banks, "Other bank"]} />
           </Fieldset>
         )}
 
@@ -597,7 +650,7 @@ function EmploymentForm({ profile, onSaved }) {
         )}
 
         <div className="flex flex-wrap items-center gap-3">
-          <button disabled={!emp} className="btn-primary">Save employment details</button>
+          <button disabled={!emp || saving} className="btn-primary">{saving ? "Saving…" : "Save employment details"}</button>
           {!emp && <span className="text-sm text-muted">Pick an employment type to continue.</span>}
         </div>
       </div>
@@ -627,14 +680,21 @@ function EmploymentForm({ profile, onSaved }) {
 /* ---------- Page ---------- */
 
 export default function Dashboard() {
-  const { user, logout } = useAuth();
+  const { user, logout, logoutAll } = useAuth();
   const a = useActivity();
+  // Logged in: callback and credit-report requests come from the CRM with their status, and Clear activity leaves them (F10).
+  // Guests and the offline demo have no server copy: they keep the browser lists.
+  const credit = useMemo(() => (a.requests ? a.requests.filter((r) => r.kind === "credit-report") : a.credit), [a.requests, a.credit]);
+  const callbacks = useMemo(() => (a.requests ? a.requests.filter((r) => r.kind === "callback") : a.callbacks), [a.requests, a.callbacks]);
   const [params, setParams] = useSearchParams();
   const tab = TABS.some((t) => t.id === params.get("tab")) ? params.get("tab") : "overview";
   const root = useRef(null);
   const [confirmClear, setConfirmClear] = useState(false);
-  const [toast, setToast] = useState("");
+  const [confirmLogoutAll, setConfirmLogoutAll] = useState(false);
+  const [toast, setToast] = useState(null); // { msg, error }
   const toastTimer = useRef();
+  const [profileError, setProfileError] = useState("");
+  const [savingProfile, setSavingProfile] = useState(false);
 
   const feed = useMemo(() => {
     const ev = [
@@ -642,11 +702,11 @@ export default function Dashboard() {
       ...a.saved.map((s) => ({ ts: s.ts, icon: "Heart", text: `Saved ${s.name} · ${s.rate.toFixed(2)}%`, to: `/lenders/${s.lenderId}` })),
       ...a.applications.map((s) => ({ ts: s.ts, icon: "FileText", text: `Applied to ${s.name} for ${loanById(s.type).label.toLowerCase()}`, to: "/dashboard?tab=applications" })),
       ...a.compares.map((s) => ({ ts: s.ts, icon: "Scale", text: `Compared ${s.names.join(", ")}` })),
-      ...a.credit.map((s) => ({ ts: s.ts, icon: "Gauge", text: "Requested free credit report" })),
-      ...a.callbacks.map((s) => ({ ts: s.ts, icon: "PhoneCall", text: "Requested an advisor callback" })),
+      ...credit.map((s) => ({ ts: s.ts, icon: "Gauge", text: "Requested free credit report" })),
+      ...callbacks.map((s) => ({ ts: s.ts, icon: "PhoneCall", text: "Requested an advisor callback" })),
     ];
     return ev.sort((x, y) => y.ts - x.ts);
-  }, [a]);
+  }, [a, credit, callbacks]);
 
   useGSAP(
     () => {
@@ -662,12 +722,13 @@ export default function Dashboard() {
   if (!user) return <Navigate to={`/login?next=${encodeURIComponent("/dashboard")}`} replace />;
 
   const p = a.profile;
-  const fullName = p.name || user.name || "";
+  const fullName = user.name || ""; // the account name: CRM staff own it (B-4)
   const initials = fullName.split(" ").filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("");
   const emp = empById(p.emp);
   const e = p.employment ?? {};
   const income = monthlyIncome(e);
-  const bestRate = a.searches.length ? Math.min(...a.searches.map((s) => s.bestRate)) : null;
+  const rates = a.searches.map((s) => s.bestRate).filter(Number.isFinite);
+  const bestRate = rates.length ? Math.min(...rates) : null;
   const last = a.searches[0];
   const emis = Number(e.existingEmi) || 0;
   const room = Math.max(0, income * 0.5 - emis);
@@ -687,8 +748,8 @@ export default function Dashboard() {
         : a.saved.length && !a.applications.length
           ? { icon: "FileText", title: `Ready to apply to ${a.saved[0].name}?`, text: `${loanById(a.saved[0].type).label} at ${a.saved[0].rate.toFixed(2)}% · EMI ${formatINR(a.saved[0].emi)} — your top saved offer.`, cta: "View offer", to: `/offers${a.saved[0].query}` }
           : !a.applications.length && last
-            ? { icon: "RotateCcw", title: "Pick up where you left off", text: `${loanById(last.type).label} · ${formatShort(last.amount)} for ${last.tenure} yrs — ${last.count} offers, best ${last.bestRate.toFixed(2)}%.`, cta: "View offers", to: `/offers${last.query}` }
-            : !a.credit.length
+            ? { icon: "RotateCcw", title: "Pick up where you left off", text: `${loanById(last.type).label} · ${formatShort(last.amount)} for ${last.tenure} yrs — ${last.count} offers, best ${pct(last.bestRate)}.`, cta: "View offers", to: `/offers${last.query}` }
+            : !credit.length
               ? { icon: "Gauge", title: "Check your credit score — free", text: "A score of 750+ usually unlocks the lowest rates. No impact on your score.", cta: "Check score", to: "/credit-score" }
               : { icon: "Headphones", title: "Talk to a loan advisor", text: "Get help comparing offers and preparing your documents.", cta: "Request a callback", to: "/support" };
 
@@ -697,10 +758,10 @@ export default function Dashboard() {
   const first = fullName.split(" ")[0];
 
   const go = (id) => setParams(id === "overview" ? {} : { tab: id });
-  const flash = (msg) => {
+  const flash = (msg, error = false) => {
     clearTimeout(toastTimer.current);
-    setToast(msg);
-    toastTimer.current = setTimeout(() => setToast(""), 3500);
+    setToast({ msg, error });
+    toastTimer.current = setTimeout(() => setToast(null), 3500);
   };
 
   return (
@@ -789,6 +850,13 @@ export default function Dashboard() {
           </nav>
 
           <div className="min-w-0">
+            {a.status === "loading" && <p role="status" className="mb-4 rounded-xl bg-brand-50 px-3 py-2 text-sm text-brand-800 ring-1 ring-brand-100">Loading your activity…</p>}
+            {a.status === "error" && (
+              <p role="alert" className="mb-4 flex flex-wrap items-center gap-2 rounded-xl bg-red-50 px-3 py-2 text-sm text-red-800 ring-1 ring-red-200">
+                <Icon name="TriangleAlert" size={16} className="shrink-0" /> We couldn’t load your searches and saved offers: {a.error}
+                <button onClick={reloadActivity} className="ml-auto inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-white px-3 font-semibold text-red-700 ring-1 ring-red-200"><Icon name="RotateCcw" size={14} /> Try again</button>
+              </p>
+            )}
             {tab === "overview" && (
               <div className="grid gap-5">
                 {/* Next best step — changes with what the user has done so far */}
@@ -815,7 +883,7 @@ export default function Dashboard() {
                     ["FileText", "Applications", a.applications.length, "applications"],
                     ["Heart", "Saved offers", a.saved.length, "saved"],
                     ["History", "Searches", a.searches.length, "searches"],
-                    ["Percent", "Best rate seen", bestRate ? `${bestRate.toFixed(2)}%` : "—", null],
+                    ["Percent", "Best rate seen", pct(bestRate), null],
                   ].map(([icon, label, value, to]) => (
                     <div key={label} className="bg-white p-4">
                       <dt className="flex items-center gap-1.5 text-sm text-muted"><Icon name={icon} size={15} className="text-brand-500" />{label}</dt>
@@ -981,7 +1049,7 @@ export default function Dashboard() {
                     {a.saved.map((s) => (
                       <li key={s.key} className="dash-anim grid gap-4 rounded-2xl border border-line bg-white p-4 md:grid-cols-[minmax(0,1.4fr)_minmax(0,1.6fr)_auto] md:items-center">
                         <Link to={`/lenders/${s.lenderId}`} className="flex items-center gap-3">
-                          <span className="grid h-12 w-16 shrink-0 place-items-center rounded-xl bg-white p-1 ring-1 ring-line"><img src={`/bank-logos/${s.logo}.png`} alt="" className="max-h-full max-w-full object-contain" /></span>
+                          <span className="grid h-12 w-16 shrink-0 place-items-center rounded-xl bg-white p-1 ring-1 ring-line"><LenderLogo logo={s.logo} name={s.name} className="max-h-full max-w-full object-contain" /></span>
                           <span className="leading-tight"><span className="block font-bold">{s.name}</span><span className="text-sm text-muted">{loanById(s.type).label} · saved {ago(s.ts)}</span></span>
                         </Link>
                         <dl className="grid grid-cols-3 gap-2 text-sm">
@@ -1016,7 +1084,7 @@ export default function Dashboard() {
                           <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-brand-50 text-brand-700"><Icon name={t.icon} size={20} /></span>
                           <div className="min-w-0 flex-1 leading-tight">
                             <p className="font-semibold">{t.label} · {formatShort(s.amount)} · {s.tenure} yrs</p>
-                            <p className="text-sm text-muted">{empById(s.emp)?.label} · {s.pincode} · {s.count} offers · best {s.bestRate.toFixed(2)}% · {ago(s.ts)}</p>
+                            <p className="text-sm text-muted">{empById(s.emp)?.label} · {s.pincode} · {s.count} offers · best {pct(s.bestRate)} · {ago(s.ts)}</p>
                           </div>
                           <div className="flex gap-1">
                             <Link to={`/offers${s.query}`} className="inline-flex min-h-10 items-center gap-1.5 rounded-xl px-3 text-sm font-semibold text-brand-700 hover:bg-brand-50"><Icon name="RotateCcw" size={16} /> Run again</Link>
@@ -1039,12 +1107,12 @@ export default function Dashboard() {
                   <RequestCard
                     icon="Gauge" tone="bg-gradient-to-br from-brand-500 to-brand-800" title="Credit reports"
                     sub="Free report — checking it never lowers your score."
-                    list={a.credit} label={(r) => `Credit report for ${r.name}`} to="/credit-score" cta="Get free credit report"
+                    list={credit} label={(r) => `Credit report for ${r.name}`} to="/credit-score" cta="Get free credit report"
                   />
                   <RequestCard
                     icon="PhoneCall" tone="bg-gradient-to-br from-flame-500 to-sun-400" title="Advisor callbacks"
                     sub="A loan advisor calls you back — free of charge."
-                    list={a.callbacks} label={(r) => `Callback for ${r.name}`} to="/support" cta="Request a callback"
+                    list={callbacks} label={(r) => `Callback for ${r.name}`} to="/support" cta="Request a callback"
                   />
                 </div>
                 <Comparisons list={a.compares} />
@@ -1062,19 +1130,34 @@ export default function Dashboard() {
               <div className="grid gap-4">
                 <SectionTitle title="Personal details" sub="Used to pre-fill applications. Never shared without your consent." />
                 <form
-                  key={JSON.stringify(p)}
-                  onSubmit={(ev) => {
+                  key={JSON.stringify(p) + fullName}
+                  onSubmit={async (ev) => {
                     ev.preventDefault();
                     const f = Object.fromEntries([...new FormData(ev.currentTarget)].map(([k, v]) => [k, String(v).trim()]));
-                    if (f.pan) f.pan = f.pan.toUpperCase();
-                    updateProfile(f);
-                    syncProfile(f, flash);
-                    flash("Personal details saved");
+                    // Only what was edited: an untouched blank field must not wipe details saved on another device or by the CRM.
+                    const changed = Object.fromEntries(Object.entries(f).filter(([k, v]) => v !== String(p[k] ?? "")));
+                    for (const [k, v] of Object.entries(changed)) {
+                      if (!v || !PROFILE_RULES[k]) continue;
+                      const r = PROFILE_RULES[k].safeParse(v);
+                      if (!r.success) return setProfileError(r.error.issues[0].message);
+                      changed[k] = r.data; // normalised the way the server stores it (upper-case PAN, lower-case email)
+                    }
+                    setProfileError("");
+                    if (!Object.keys(changed).length) return flash("Personal details saved");
+                    setSavingProfile(true);
+                    try {
+                      await saveProfile(changed);
+                      flash("Personal details saved");
+                    } catch (err) {
+                      setProfileError(err.message);
+                    } finally {
+                      setSavingProfile(false);
+                    }
                   }}
                   className="grid gap-4"
                 >
                   <Fieldset icon="UserRound" title="About you" sub="As on your PAN card.">
-                    <Text label="Full name" name="name" defaultValue={fullName} autoComplete="name" required className="sm:col-span-2" />
+                    <Text label="Full name" defaultValue={fullName} readOnly hint="To correct your name, contact your loan advisor." className="sm:col-span-2 [&_input]:bg-paper [&_input]:text-muted" />
                     <Text label="Date of birth" name="dob" type="date" defaultValue={p.dob} autoComplete="bday" max={new Date().toISOString().slice(0, 10)} />
                     <Select label="Gender" name="gender" defaultValue={p.gender} options={["Female", "Male", "Other", "Prefer not to say"]} />
                     <Select label="Marital status" name="marital" defaultValue={p.marital} options={["Single", "Married", "Divorced", "Widowed"]} />
@@ -1092,7 +1175,8 @@ export default function Dashboard() {
                     ) : (
                       <Text label="Email" name="email" type="email" defaultValue={p.email} autoComplete="email" />
                     )}
-                    <Select label="Get updates on WhatsApp" name="whatsappPref" defaultValue={p.whatsappPref ?? (p.whatsapp === false ? "No" : "Yes")} options={["Yes", "No"]} />
+                    {/* No preference shows "Select": WhatsApp consent is saved only when the customer picks Yes or No (F9). */}
+                    <Select label="Get updates on WhatsApp" name="whatsappPref" defaultValue={p.whatsappPref ?? ""} options={["Yes", "No"]} />
                   </Fieldset>
 
                   <Fieldset icon="House" title="Where you live" sub="Lenders serve specific cities and pincodes.">
@@ -1103,12 +1187,17 @@ export default function Dashboard() {
                     <Select label="Living here for" name="residenceYears" defaultValue={p.residenceYears} options={["Less than 1 year", "1–3 years", "3–5 years", "5+ years"]} />
                   </Fieldset>
 
-                  <div><button className="btn-primary">Save personal details</button></div>
+                  {profileError && (
+                    <p role="alert" className="flex items-center gap-2 rounded-xl bg-red-50 px-3 py-2 text-sm text-red-800 ring-1 ring-red-200">
+                      <Icon name="TriangleAlert" size={16} className="shrink-0" /> {profileError}
+                    </p>
+                  )}
+                  <div><button className="btn-primary" disabled={savingProfile}>{savingProfile ? "Saving…" : "Save personal details"}</button></div>
                 </form>
 
                 <div className="dash-anim rounded-2xl border border-red-200 bg-white p-5">
                   <h3 className="font-bold">Privacy</h3>
-                  <p className="mt-1 text-sm text-muted">Clear your searches, saved offers and activity from this device. Applications already submitted to lenders aren’t affected.</p>
+                  <p className="mt-1 text-sm text-muted">Clear your searches, saved offers and comparisons from your account on all devices. Your loan requests, applications, personal details and documents aren’t affected.</p>
                   {confirmClear ? (
                     <div className="mt-4 flex flex-wrap items-center gap-2">
                       <span className="text-sm font-medium">Clear all activity?</span>
@@ -1119,6 +1208,20 @@ export default function Dashboard() {
                     <button onClick={() => setConfirmClear(true)} className="mt-4 inline-flex min-h-10 items-center gap-2 rounded-xl border border-red-200 px-4 text-sm font-semibold text-red-700 hover:bg-red-50"><Icon name="Trash2" size={16} /> Clear activity</button>
                   )}
                 </div>
+
+                <div className="dash-anim rounded-2xl border border-line bg-white p-5">
+                  <h3 className="font-bold">Devices</h3>
+                  <p className="mt-1 text-sm text-muted">Lost a phone, or used a shared computer? Log out everywhere you’re signed in, including this device. You’ll be logged out automatically after 7 days without use.</p>
+                  {confirmLogoutAll ? (
+                    <div className="mt-4 flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-medium">Log out of all devices?</span>
+                      <button onClick={() => logoutAll().catch((err) => { setConfirmLogoutAll(false); flash(err.message, true); })} className="inline-flex min-h-10 items-center rounded-xl bg-red-700 px-4 text-sm font-semibold text-white">Yes, log out everywhere</button>
+                      <button onClick={() => setConfirmLogoutAll(false)} className="inline-flex min-h-10 items-center rounded-xl border border-line px-4 text-sm font-semibold">Cancel</button>
+                    </div>
+                  ) : (
+                    <button onClick={() => setConfirmLogoutAll(true)} className="mt-4 inline-flex min-h-10 items-center gap-2 rounded-xl border border-line px-4 text-sm font-semibold hover:bg-brand-50"><Icon name="LogOut" size={16} /> Log out of all devices</button>
+                  )}
+                </div>
                 <button onClick={logout} className="inline-flex min-h-10 items-center gap-2 justify-self-start rounded-xl px-2 font-medium text-muted hover:text-ink lg:hidden"><Icon name="LogOut" size={18} /> Log out</button>
               </div>
             )}
@@ -1127,7 +1230,7 @@ export default function Dashboard() {
       </div>
 
       <div role="status" aria-live="polite" className={`fixed bottom-6 left-1/2 z-50 inline-flex -translate-x-1/2 items-center gap-2 rounded-full bg-ink px-5 py-3 text-sm font-medium text-white shadow-xl transition-[opacity,transform] duration-300 ${toast ? "opacity-100" : "pointer-events-none translate-y-4 opacity-0"}`}>
-        <Icon name="CircleCheck" size={16} className="text-green-400" /> {toast}
+        {toast && <Icon name={toast.error ? "TriangleAlert" : "CircleCheck"} size={16} className={toast.error ? "text-amber-400" : "text-green-400"} />} {toast?.msg}
       </div>
     </div>
   );

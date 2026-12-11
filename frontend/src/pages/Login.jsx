@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../lib/auth";
 import { api } from "../lib/api";
 import { updateProfile } from "../lib/activity";
@@ -74,13 +74,19 @@ function Field({ id, label, hint, error, lead, children }) {
   );
 }
 
+/** Where to go after login: only a path on this site (S10). "//host", "/\host", URLs, control characters, /login itself (would loop) → /dashboard. */
+const safeNext = (v) =>
+  // Security (S10): control characters are matched on purpose — browsers drop tab/newline, which could turn "/\t/evil" into "//evil".
+  // eslint-disable-next-line no-control-regex
+  typeof v === "string" && /^\/(?![/\\])/.test(v) && !/[\\\u0000-\u001f\u007f]/.test(v) && !/^\/login(?:[/?#]|$)/i.test(v) ? v : "/dashboard";
+
 const Spinner = () => <span className="size-5 animate-spin rounded-full border-2 border-white/40 border-t-white" />;
 
 export default function Login() {
   const [params] = useSearchParams();
-  const next = params.get("next") || "/dashboard";
+  const next = safeNext(params.get("next"));
   const navigate = useNavigate();
-  const { login } = useAuth();
+  const { user, login } = useAuth();
   const root = useRef(null);
   const captcha = useRef(null);
 
@@ -89,7 +95,7 @@ export default function Login() {
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
-  const [whatsapp, setWhatsapp] = useState(true);
+  const [whatsapp, setWhatsapp] = useState(false); // consent only when the customer ticks it (F9)
   const [otp, setOtp] = useState("");
   const [errors, setErrors] = useState({});
   const [busy, setBusy] = useState(false);
@@ -171,9 +177,13 @@ export default function Login() {
     try {
       const u = mode === "api"
         ? await api.verifyOtp(contact, otp, name.trim())
-        : { id: contact.phone ?? contact.email, name: name.trim(), ...contact };
+        : { id: contact.phone ?? contact.email, name: name.trim(), ...contact, demo: true };
       login(u);
-      if (method === "phone") updateProfile({ whatsapp });
+      // Only an explicit tick records consent; unticked records nothing (an existing "No" is never overwritten).
+      if (method === "phone" && whatsapp) {
+        if (mode === "api") api.updateProfile({ whatsappPref: "Yes" }).then(({ profile }) => updateProfile(profile), () => {}); // can be set later in Personal details
+        else updateProfile({ whatsappPref: "Yes" });
+      }
       navigate(next, { replace: true });
     } catch (err) {
       setBusy(false);
@@ -185,6 +195,8 @@ export default function Login() {
     setMethod(id);
     setErrors((e) => ({ ...e, contact: "" }));
   };
+
+  if (user) return <Navigate to={next} replace />; // already logged in: go where they were headed (FSA-22)
 
   return (
     <div ref={root} className="grid min-h-[calc(100dvh-72px)] lg:grid-cols-[1fr_1.1fr]">
@@ -267,7 +279,7 @@ export default function Login() {
                         autoComplete="name"
                         placeholder="Rahul Kumar"
                         value={name}
-                        onChange={(e) => { setErrors((x) => ({ ...x, name: "" })); setName(e.target.value.replace(/[^A-Za-z .'-]/g, "").slice(0, 80)); }}
+                        onChange={(e) => { setErrors((x) => ({ ...x, name: "" })); setName(e.target.value.replace(/[^\p{L}\p{M} .'-]/gu, "").slice(0, 80)); }}
                         aria-invalid={!!errors.name}
                         aria-describedby="l-name-msg"
                         className="min-h-11 w-full bg-transparent px-3 text-base font-medium outline-none placeholder:font-normal placeholder:text-muted/70"
@@ -362,7 +374,7 @@ export default function Login() {
               </form>
             )}
             {/* Invisible unless Cloudflare asks for a check; shared by "Send OTP" and "Resend code". */}
-            <Captcha ref={captcha} className="mt-4 flex justify-center empty:hidden" />
+            <Captcha ref={captcha} action="otp" className="mt-4 flex justify-center empty:hidden" />
           </div>
 
           <p className="mt-6 text-center text-sm text-muted">
