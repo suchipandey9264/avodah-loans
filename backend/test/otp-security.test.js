@@ -168,6 +168,44 @@ test("OTP (email): 3 codes per 10 minutes per address, whatever its case and the
   assert.equal((await post("/auth/otp", { email: "someone.else@example.com" })).status, 200, "another address");
 });
 
+/* ---------- TRUST_PROXY: which client IP the per-IP limits see (A4/M2) ---------- */
+// With TRUST_PROXY=N, Express trusts N hops and takes the client IP from X-Forwarded-For, counted from the right. Behind
+// one real proxy (Render), the proxy appends the address it saw as the LAST entry; anything before it came from the
+// client. These tests send exactly that shape: "<made-up by the client>, <appended by the proxy>". Note: a bare made-up
+// header with TRUST_PROXY=1 and no proxy in front WOULD be trusted — which is why TRUST_PROXY must match the real proxy count.
+const IP_LIMIT = /^Too many codes requested/; // otpIpLimiter (5 per 10 minutes per IP), checked before the captcha
+let phoneN = 0;
+const sendOtpVia = (url, xff) =>
+  fetch(`${url}/auth/otp`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...(xff && { "X-Forwarded-For": xff }) },
+    body: JSON.stringify({ phone: `98765031${String(++phoneN).padStart(2, "0")}` }), // a new number each time: only the IP limit can refuse
+  }).then(async (r) => ({ status: r.status, error: (await r.json().catch(() => ({}))).error }));
+
+test("TRUST_PROXY=1: a client changing its own X-Forwarded-For can't escape the per-IP limit set on the proxy's address", async () => {
+  const rs = [];
+  for (let i = 1; i <= 7; i++) rs.push(await sendOtpVia(API, `198.18.${i}.${i}, 203.0.113.7`)); // made-up part changes; proxy-appended part doesn't
+  assert.deepEqual(rs.slice(0, 5).map((r) => r.status), [200, 200, 200, 200, 200]);
+  for (const r of rs.slice(5)) { assert.equal(r.status, 429); assert.match(r.error, IP_LIMIT); }
+});
+
+test("TRUST_PROXY=1: the limit follows the proxy-appended address (another real client has its own allowance)", async () => {
+  for (let i = 0; i < 5; i++) assert.equal((await sendOtpVia(API, `203.0.113.8`)).status, 200);
+  assert.match((await sendOtpVia(API, `198.18.99.1, 203.0.113.8`)).error, IP_LIMIT, "same real client, made-up prefix");
+  assert.equal((await sendOtpVia(API, `203.0.113.9`)).status, 200, "a different real client was limited");
+});
+
+test("TRUST_PROXY=0: X-Forwarded-For is ignored entirely; the limit uses the connection's own address", async () => {
+  const direct = await startApi({ NODE_ENV: "development", OTP_DEMO: "false", TURNSTILE_SECRET_KEY: "", TRUST_PROXY: "0" });
+  const rs = [];
+  for (let i = 1; i <= 6; i++) rs.push(await sendOtpVia(direct.url, `203.0.113.${100 + i}`)); // a different "client" each time
+  assert.deepEqual(rs.slice(0, 5).map((r) => r.status), [200, 200, 200, 200, 200]);
+  assert.equal(rs[5].status, 429);
+  assert.match(rs[5].error, IP_LIMIT);
+  // Same connection address with no header at all: the same (used-up) allowance, so the header never chose the key.
+  assert.match((await sendOtpVia(direct.url)).error, IP_LIMIT);
+});
+
 /* ---------- a used code can't be used again ---------- */
 test("OTP: a code works once; it is then gone, and no other account can use it", async () => {
   await setCode("9876502201", "890123");
