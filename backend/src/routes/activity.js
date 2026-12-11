@@ -150,7 +150,8 @@ r.post("/me/activity/:list", requireUser, async (req, res) => {
 /** DELETE /api/me/activity/:list?key=… — remove one search (by query) or saved offer (by key). One atomic statement. */
 r.delete("/me/activity/:list", requireUser, async (req, res) => {
   const { list } = req.params;
-  const k = KEY_FIELD[list];
+  // Own keys only (A6): "constructor", "toString", "__proto__"… exist on every object and gave a 500 instead of a 404.
+  const k = Object.hasOwn(KEY_FIELD, list) ? KEY_FIELD[list] : undefined;
   if (!k) throw new HttpError(404, "Only searches and saved offers can be removed one by one");
   const { key } = parse(activityKey, req.query);
   const [row] = await db.update(activities).set({ [list]: without(list, k, key) })
@@ -286,8 +287,6 @@ const validLead = (schema) => (req, _res, next) => {
 
 // The CRM's open lead statuses (CRM/backend/src/crm/leads.js OPEN): one open lead per phone number, whatever the form (I5).
 const OPEN_LEAD = ["new", "contacted", "interested", "docs_pending", "qualified"];
-const DUPLICATE_LEAD = "We already have an open request associated with this number. Please wait for our team to follow up. There's no need to submit another request.";
-const DUPLICATE_CREDIT = `${DUPLICATE_LEAD} You can discuss your credit-report request with the advisor handling your existing enquiry.`;
 
 function lead(kind, list) {
   return async (req, res) => {
@@ -295,13 +294,14 @@ function lead(kind, list) {
     // One transaction: if the activity entry fails, the lead isn't saved either, so a retry can't duplicate it (INT-08).
     await db.transaction(async (tx) => {
       // One website request per number at a time, then the CRM's rule: no second open (not converted/lost/deleted) lead.
-      // status and deleted_at are CRM-owned columns: read through to_jsonb. The refusal says nothing about the existing lead.
+      // status and deleted_at are CRM-owned columns: read through to_jsonb. A duplicate saves nothing but gets the same
+      // answer as a new request (A7): a different answer would tell anyone whether this number has an open enquiry.
       // shortcut: CRM staff creating a lead at the same moment don't take this lock; a CRM-owned unique index would close that.
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`lead:${phone}`}))`);
       const { rows } = await tx.execute(sql`select 1 from ${leads} where ${leads.phone} = ${phone}
         and to_jsonb(${leads}) ->> 'deleted_at' is null
         and coalesce(to_jsonb(${leads}) ->> 'status', 'new') in (${sql.join(OPEN_LEAD.map((st) => sql`${st}`), sql`, `)}) limit 1`);
-      if (rows.length) throw new HttpError(409, kind === "credit-report" ? DUPLICATE_CREDIT : DUPLICATE_LEAD);
+      if (rows.length) return;
       await tx.insert(leads).values({ kind, name, phone, email, message, details, userId: req.user?.id });
       if (req.user) await pushItem(req.user.id, list, { name, ts: Date.now() }, tx);
     });

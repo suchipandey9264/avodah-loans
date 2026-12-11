@@ -152,6 +152,17 @@ await c("API-AC1", "POST /me/activity/:list", "Unknown list", "404", async () =>
 await c("API-AC2", "POST /me/activity/searches", "Item over 4,000 characters", "400", async () => { const r = await call("POST", "/me/activity/searches", { body: { q: "x".repeat(4100) }, token: A.token }); is(r, 400); });
 await c("API-AC3", "PUT /me/activity", "101 saved items", "400", async () => { const r = await call("PUT", "/me/activity", { body: { saved: Array.from({ length: 101 }, () => ({})) }, token: A.token }); is(r, 400); });
 await c("API-AC4", "POST /me/activity/searches", "Valid item", "201 with server timestamp", async () => { const r = await call("POST", "/me/activity/searches", { body: { query: "?type=home" }, token: A.token }); is(r, 201); ok(typeof r.json.ts === "number", r.text); });
+await c("API-AC5", "DELETE /me/activity/:list", "Names every object has: constructor, toString, __proto__, hasOwnProperty (A6)", "404 'Only searches and saved offers…' for each, not 500", async () => {
+  const rs = await Promise.all(["constructor", "toString", "__proto__", "hasOwnProperty"].map((l) => call("DELETE", `/me/activity/${l}?key=x`, { token: A.token })));
+  ok(rs.every((r) => r.status === 404 && /Only searches and saved offers/.test(r.json?.error)), rs.map((r) => `${r.status} ${r.json?.error}`).join(" | "));
+});
+await c("API-AC6", "DELETE /me/activity/saved", "Remove one saved offer by key", "200; that item gone, the other kept", async () => {
+  for (const key of ["home:ac6-a", "home:ac6-b"]) await call("POST", "/me/activity/saved", { body: { key, name: key }, token: A.token });
+  const r = await call("DELETE", `/me/activity/saved?key=${encodeURIComponent("home:ac6-a")}`, { token: A.token });
+  is(r, 200);
+  const keys = r.json.list.map((x) => x.key);
+  ok(!keys.includes("home:ac6-a") && keys.includes("home:ac6-b"), keys.join(", "));
+});
 
 /* ---------------- Applications ---------------- */
 const app = (body, token = A.token) => call("POST", "/applications", { body, token });

@@ -12,7 +12,13 @@ import loans from "./routes/loans.js";
 
 const app = express();
 // Behind a proxy (Render, Nginx…) set TRUST_PROXY=1 so rate limits see the visitor's IP, not the proxy's.
-app.set("trust proxy", Number(process.env.TRUST_PROXY ?? 0));
+// Whole numbers only (A4): "true", "yes", "1.5" or "" used to become NaN, which silently trusted no proxy at all.
+const TRUST_PROXY = process.env.TRUST_PROXY ?? "0";
+if (!/^\d+$/.test(TRUST_PROXY)) {
+  console.error("Refusing to start: TRUST_PROXY must be a whole number of proxies in front of this server (0, 1, 2…), or unset for 0.");
+  process.exit(1);
+}
+app.set("trust proxy", Number(TRUST_PROXY));
 const PORT = Number(process.env.PORT ?? 4000);
 const origins = (process.env.CORS_ORIGIN ?? "http://localhost:5173").split(",").map((s) => s.trim());
 

@@ -204,74 +204,77 @@ else {
       }
     });
 
-    /* ---------- 3.4: one open lead per phone number (I5) ---------- */
-    const DUP = "We already have an open request associated with this number. Please wait for our team to follow up. There's no need to submit another request.";
-    const DUP_CREDIT = `${DUP} You can discuss your credit-report request with the advisor handling your existing enquiry.`;
+    /* ---------- 3.4: one open lead per phone number (I5); duplicates answer like new requests (A7) ---------- */
+    const OK = { ok: true }; // the answer to every accepted request, new or duplicate
     const callback = (phone, extra = {}, token) => call("POST", "/leads/callback", { captchaToken: CAPTCHA, name: "Lead Person", phone, ...extra }, token);
     const credit = (phone) => call("POST", "/leads/credit-report", { captchaToken: CAPTCHA, name: "Lead Person", phone, pan: "ABCDE1234F", consent: true });
     const leadCount = async (phone) => (await stack.sql(`select count(*)::int as n from leads where phone = '${phone}'`))[0].n;
+    const accepted = (r, msg) => assert.deepEqual([r.status, r.json], [201, OK], msg);
 
-    await test("I5: a second request from a number with an open lead is refused (409) with the friendly message", async () => {
+    await test("I5/A7: a second request from a number with an open lead saves nothing and answers exactly like a new one", async () => {
       await stack.restartApi(); // fresh hourly lead limits
-      assert.equal((await callback("9300000401")).status, 201);
+      const first = await callback("9300000401");
+      accepted(first);
       const again = await callback("9300000401");
-      assert.equal(again.status, 409);
-      assert.equal(again.json.error, DUP);
+      accepted(again);
+      assert.deepEqual(again.json, first.json, "duplicate and new answers differ");
       assert.equal(await leadCount("9300000401"), 1);
-      assert.equal((await callback("9300000402")).status, 201, "a different number was refused");
+      accepted(await callback("9300000402"), "a different number was refused");
+      assert.equal(await leadCount("9300000402"), 1);
     });
-    await test("I5: the refusal reveals nothing about the existing lead", async () => {
+    await test("I5/A7: the answer to a duplicate reveals nothing about the existing lead", async () => {
       await stack.restartApi();
-      assert.equal((await callback("9300000403", { name: "Secret Person", message: "private note" })).status, 201);
+      accepted(await callback("9300000403", { name: "Secret Person", message: "private note" }));
       const [{ ref }] = await stack.sql("select ref from leads where phone = '9300000403'");
       const r = await callback("9300000403", { name: "Someone Else" });
-      assert.equal(r.status, 409);
-      assert.deepEqual(Object.keys(r.json), ["error"], "extra fields in the answer");
-      assert.doesNotMatch(JSON.stringify(r.json), new RegExp(`Secret|private|${ref}|callback|"new"`, "i"));
+      accepted(r);
+      assert.doesNotMatch(JSON.stringify(r.json), new RegExp(`Secret|private|${ref}|callback|"new"|open|already`, "i"));
+      assert.equal(await leadCount("9300000403"), 1);
     });
     await test("I5: converted, lost and deleted leads don't block a new enquiry", async () => {
       await stack.restartApi();
       const p = "9300000404";
       const close = (set) => stack.sql(`update leads set ${set} where phone = '${p}' and deleted_at is null and status in ('new','contacted','interested','docs_pending','qualified')`);
-      assert.equal((await callback(p)).status, 201);
+      accepted(await callback(p));
       await close("status = 'converted'");
-      assert.equal((await callback(p)).status, 201, "blocked by a converted lead");
+      accepted(await callback(p), "blocked by a converted lead");
       await close("status = 'lost'");
-      assert.equal((await callback(p)).status, 201, "blocked by a lost lead");
+      accepted(await callback(p), "blocked by a lost lead");
       await close("deleted_at = now()");
-      assert.equal((await callback(p)).status, 201, "blocked by a deleted lead");
-      assert.equal((await callback(p)).status, 409, "the new open lead should block the next one");
+      accepted(await callback(p), "blocked by a deleted lead");
+      assert.equal(await leadCount(p), 4, "each closed lead should let a new one in");
+      accepted(await callback(p));
+      assert.equal(await leadCount(p), 4, "the new open lead should block the next one");
     });
-    await test("I5: one open lead per number across both forms (callback ↔ credit report)", async () => {
+    await test("I5/A7: one open lead per number across both forms (callback ↔ credit report), same answer", async () => {
       await stack.restartApi();
-      assert.equal((await callback("9300000405")).status, 201);
-      const c = await credit("9300000405");
-      assert.deepEqual([c.status, c.json.error], [409, DUP_CREDIT]);
-      assert.equal((await credit("9300000406")).status, 201);
-      const b = await callback("9300000406");
-      assert.deepEqual([b.status, b.json.error], [409, DUP]);
+      accepted(await callback("9300000405"));
+      accepted(await credit("9300000405"));
+      accepted(await credit("9300000406"));
+      accepted(await callback("9300000406"));
       assert.deepEqual([await leadCount("9300000405"), await leadCount("9300000406")], [1, 1]);
     });
-    await test("I5 concurrency: two identical requests at the same moment create exactly one lead (10 runs)", async () => {
+    await test("I5 concurrency: two identical requests at the same moment both succeed and create exactly one lead (10 runs)", async () => {
       for (let i = 0; i < 10; i++) {
         await stack.restartApi(); // fresh hourly lead limits
         const phone = `93000005${String(i).padStart(2, "0")}`;
-        const statuses = (await Promise.all([callback(phone), callback(phone)])).map((r) => r.status).sort();
-        assert.deepEqual(statuses, [201, 409], `run ${i}`);
+        const rs = await Promise.all([callback(phone), callback(phone)]);
+        for (const r of rs) accepted(r, `run ${i}`);
         assert.equal(await leadCount(phone), 1, `run ${i}`);
       }
     });
-    await test("I5: a refused duplicate from a logged-in customer adds nothing to their dashboard", async () => {
+    await test("I5/A7: a duplicate from a logged-in customer adds nothing to their dashboard", async () => {
       await stack.restartApi();
       const t = await tokenFor("9300000407");
-      assert.equal((await callback("9300000407", {}, t)).status, 201);
-      assert.equal((await callback("9300000407", {}, t)).status, 409);
+      accepted(await callback("9300000407", {}, t));
+      accepted(await callback("9300000407", {}, t));
       assert.equal((await activity(t)).callbacks.length, 1);
+      assert.equal(await leadCount("9300000407"), 1);
     });
-    await test("I5: refusals count toward the hourly limit (5 requests, then 429)", async () => {
+    await test("I5: duplicates count toward the hourly limit (5 requests, then 429)", async () => {
       await stack.restartApi();
-      assert.equal((await callback("9300000408")).status, 201);
-      for (let i = 0; i < 4; i++) assert.equal((await callback("9300000408")).status, 409);
+      for (let i = 0; i < 5; i++) accepted(await callback("9300000408"), `request ${i}`);
+      assert.equal(await leadCount("9300000408"), 1);
       assert.equal((await callback("9300000409")).status, 429);
     });
 
@@ -763,7 +766,7 @@ else {
           await p.context().close();
         });
 
-        await test("I5: both forms show the duplicate message, show no success screen and stay usable", async () => {
+        await test("I5/A7: both forms treat a duplicate like any request — normal success screen, still one lead", async () => {
           await stack.restartApi();
           assert.equal((await callback("9300000410")).status, 201); // an open lead for this number already exists
           const p = await newPage();
@@ -772,16 +775,14 @@ else {
           const f = p.locator("main form").last();
           await f.locator("input[name=name]").fill("Second Try"); await f.locator("input[name=phone]").fill("9300000410");
           await f.getByRole("button", { name: /Call me back/ }).click();
-          await f.locator("#cb-err").filter({ hasText: DUP }).waitFor({ timeout: 20000 });
-          assert.equal(await p.getByText(/will call you shortly/).count(), 0, "success screen shown");
-          assert.ok(await f.getByRole("button", { name: /Call me back/ }).isEnabled(), "form stuck");
+          await p.getByText(/will call you shortly/).first().waitFor({ timeout: 20000 });
+          assert.equal(await p.getByText(/open request|no need to submit/i).count(), 0, "duplicate disclosed");
 
           await p.goto(site.url + "/credit-score"); await wait(1200);
           await p.fill("input[name=name]", "Second Try"); await p.fill("input[name=phone]", "9300000410"); await p.fill("input[name=pan]", "ABCDE1234F");
           await p.locator("input[name=consent]").check(); await p.getByRole("button", { name: /Get my free report/ }).click();
-          await p.getByRole("alert").filter({ hasText: "You can discuss your credit-report request" }).waitFor({ timeout: 20000 });
-          assert.equal(await p.getByText("Request received").count(), 0, "success screen shown");
-          assert.ok(await p.getByRole("button", { name: /Get my free report/ }).isEnabled(), "form stuck");
+          await p.getByText("Request received").first().waitFor({ timeout: 20000 });
+          assert.equal(await p.getByText(/open request|existing enquiry/i).count(), 0, "duplicate disclosed");
           assert.equal(await leadCount("9300000410"), 1);
           assert.deepEqual(p.errors, []);
           await p.context().close();

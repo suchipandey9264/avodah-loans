@@ -62,6 +62,26 @@ test("A1: OTP_DEMO=false with a remote database has no demo refusal (development
   assert.doesNotMatch(r.out, /Refusing to start/);
   assert.match(r.out, /Could not start — PostgreSQL error/);
 });
+// A4: TRUST_PROXY must be a whole number. Development mode and an unreachable local database: an accepted value gets past
+// every startup check and fails only on connecting; a refused one stops with the TRUST_PROXY message first.
+const withProxy = (value) => runServer({ DATABASE_URL: NO_DB, NODE_ENV: "development", ...(value !== undefined && { TRUST_PROXY: value }) });
+test("A4: TRUST_PROXY unset, 0, 1 or a larger whole number is accepted", async () => {
+  for (const value of [undefined, "0", "1", "3"]) {
+    const r = await withProxy(value);
+    assert.equal(r?.code, 1, String(value));
+    assert.doesNotMatch(r.out, /TRUST_PROXY/, String(value));
+    assert.match(r.out, /Could not start — PostgreSQL error/, String(value));
+  }
+});
+test("A4: TRUST_PROXY true, yes, -1, 1.5, empty or other text refuses to start", async () => {
+  const bad = ["true", "yes", "-1", "1.5", "one", " 1", "NaN", ""];
+  for (const value of bad) {
+    const r = await withProxy(value);
+    assert.equal(r?.code, 1, JSON.stringify(value));
+    assert.match(r.out, /TRUST_PROXY must be a whole number/, JSON.stringify(value));
+    assert.doesNotMatch(r.out, /PostgreSQL/, JSON.stringify(value)); // refused before connecting
+  }
+});
 test("S4: production without a captcha secret refuses to start", async () => {
   const r = await runServer({ DATABASE_URL: NO_DB, NODE_ENV: "production" });
   assert.equal(r?.code, 1);
