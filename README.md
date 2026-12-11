@@ -15,6 +15,8 @@ npm run build         # builds frontend/dist
 
 Backend config lives in `backend/.env` (copy from `backend/.env.example`): `DATABASE_URL` (PostgreSQL connection string — hosted databases need `?sslmode=require`), `PORT`, `CORS_ORIGIN`, `OTP_DEMO`, `TURNSTILE_SECRET_KEY`, `TRUST_PROXY`.
 
+**Demo login (`OTP_DEMO=true`) works only with a local database** — any 6 digits open any account, so the server refuses to start with it unless `NODE_ENV=development` and `DATABASE_URL` points at `localhost`, `127.0.0.1` or `::1`. Remote databases, including Neon development branches, are refused; set `OTP_DEMO=false` to use them. Never put production database credentials in a local `.env` with demo login on: a `localhost` tunnel to a remote database passes the host check.
+
 ### Database (PostgreSQL + Drizzle)
 - Tables are defined in `backend/src/db/schema.js`: lenders, users, otps, sessions, activities, applications, leads. Free-form data (profile, activity lists, offer details, lender products) is stored as JSONB.
 - The server does **not** migrate on start: the database is shared with the CRM, whose repo owns the schema. `npm --prefix backend run db:migrate` applies this repo's migrations only when run on purpose (check with the CRM owner before running it against the shared database). The seed script no longer creates tables either: run migrations first on a fresh database.

@@ -4,6 +4,7 @@ import { connectDB, pool } from "./lib/db.js";
 import { HttpError, allowedMethods, errorHandler, session } from "./lib/http.js";
 import { captchaEnabled, captchaHostsLocalOnly, captchaTestKey } from "./lib/captcha.js";
 import { apiLimiter } from "./lib/limits.js";
+import { localDatabaseProblem } from "./lib/localDb.js";
 import activity from "./routes/activity.js";
 import auth from "./routes/auth.js";
 import documents from "./routes/documents.js";
@@ -63,6 +64,13 @@ app.use(errorHandler); // logs 5xx without any request or query values (A3)
 // Fail closed (S1): demo login lets anyone into any account, so it only runs under NODE_ENV=development (`npm run dev`).
 if (process.env.OTP_DEMO === "true" && process.env.NODE_ENV !== "development") {
   console.error("Refusing to start: OTP_DEMO=true is only allowed with NODE_ENV=development (npm run dev). Set OTP_DEMO=false.");
+  process.exit(1);
+}
+// …and only against a database on this computer (A1): demo login against a shared or production database would open
+// every real customer's account. The reason never includes the database URL.
+const demoDbProblem = process.env.OTP_DEMO === "true" && localDatabaseProblem();
+if (demoDbProblem) {
+  console.error(`Refusing to start: OTP_DEMO=true is only allowed with a local database — ${demoDbProblem}. Set OTP_DEMO=false to use this database.`);
   process.exit(1);
 }
 // Outside development a real captcha is required, failing closed like demo login (S4): no key means no captcha, and

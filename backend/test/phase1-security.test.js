@@ -35,6 +35,33 @@ test("S1: OTP_DEMO=true with NODE_ENV unset refuses to start (fail closed)", asy
   assert.equal(r?.code, 1);
   assert.match(r.out, /OTP_DEMO=true is only allowed/);
 });
+// A1: demo login only against a local database. Unreachable addresses: .invalid never resolves, nothing listens on port 1.
+const REMOTE_DB = "postgresql://user:secret@db.example.invalid:5432/shared?sslmode=require";
+const noSecrets = (out) => assert.doesNotMatch(out, /secret|example\.invalid|PostgreSQL connected/); // no URL, no connection
+test("A1: OTP_DEMO=true under development with a remote database refuses to start, before connecting", async () => {
+  const r = await runServer({ DATABASE_URL: REMOTE_DB, OTP_DEMO: "true", NODE_ENV: "development" });
+  assert.equal(r?.code, 1);
+  assert.match(r.out, /OTP_DEMO=true is only allowed with a local database — DATABASE_URL does not point at a database on this computer/);
+  noSecrets(r.out);
+});
+test("A1: OTP_DEMO=true with a localhost URL whose ?host= points elsewhere refuses to start", async () => {
+  const r = await runServer({ DATABASE_URL: "postgresql://user:secret@localhost:1/db?host=db.example.invalid", OTP_DEMO: "true", NODE_ENV: "development" });
+  assert.equal(r?.code, 1);
+  assert.match(r.out, /OTP_DEMO=true is only allowed with a local database — DATABASE_URL sets the host in a query parameter/);
+  noSecrets(r.out);
+});
+test("A1: OTP_DEMO=true with a local database passes the check (and only fails on connecting)", async () => {
+  const r = await runServer({ DATABASE_URL: NO_DB, OTP_DEMO: "true", NODE_ENV: "development" });
+  assert.equal(r?.code, 1);
+  assert.doesNotMatch(r.out, /Refusing to start/);
+  assert.match(r.out, /Could not start — PostgreSQL error/);
+});
+test("A1: OTP_DEMO=false with a remote database has no demo refusal (development unchanged)", async () => {
+  const r = await runServer({ DATABASE_URL: REMOTE_DB, OTP_DEMO: "false", NODE_ENV: "development" });
+  assert.equal(r?.code, 1); // .invalid can't be reached
+  assert.doesNotMatch(r.out, /Refusing to start/);
+  assert.match(r.out, /Could not start — PostgreSQL error/);
+});
 test("S4: production without a captcha secret refuses to start", async () => {
   const r = await runServer({ DATABASE_URL: NO_DB, NODE_ENV: "production" });
   assert.equal(r?.code, 1);
